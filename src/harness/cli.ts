@@ -7,6 +7,8 @@ import { HarnessGitManager, projectWorktreeRoot, type SubtaskWorktree, type Task
 import { HarnessTaskLog } from './task-log.js';
 import { runHarnessDoctor } from './doctor.js';
 import { buildHarnessRequirement } from './context-input.js';
+import { exportDiagnosticBundle } from './diagnostics.js';
+import type { TraceSpanRecord } from './telemetry.js';
 
 const program = new Command();
 program.name('harness').description('Resumable AI Development Control Center.');
@@ -86,6 +88,44 @@ program
   });
 
 program
+  .command('inspect <taskId>')
+  .option('--project <path>', 'Project root', '.')
+  .option('--timeline', 'Print the unified task timeline')
+  .option('--json', 'Output JSON')
+  .action((taskId: string, options) => {
+    const ctx = createHarnessContext(resolve(options.project));
+    const inspection = {
+      task: ctx.tasks.get(taskId),
+      usage: ctx.telemetry.summary(taskId),
+      timeline: ctx.telemetry.timeline(taskId),
+    };
+    if (options.json) process.stdout.write(`${JSON.stringify(inspection, null, 2)}\n`);
+    else printInspection(inspection, Boolean(options.timeline));
+  });
+
+program
+  .command('diagnose <taskId>')
+  .option('--project <path>', 'Project root', '.')
+  .option('--output <path>', 'JSON output path inside the project root')
+  .option('--json', 'Output JSON')
+  .action(async (taskId: string, options) => {
+    const ctx = createHarnessContext(resolve(options.project));
+    const task = ctx.tasks.get(taskId);
+    const logs = readTaskLogs(ctx.projectRoot, taskId);
+    const result = await exportDiagnosticBundle({
+      projectRoot: ctx.projectRoot,
+      task,
+      timeline: ctx.telemetry.timeline(taskId),
+      usage: ctx.telemetry.summary(taskId),
+      config: ctx.config,
+      logs,
+      outputPath: options.output,
+    });
+    if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    else process.stdout.write(`Diagnostic bundle: ${result.path}\n${result.policy}\n`);
+  });
+
+program
   .command('cleanup <taskId>')
   .option('--project <path>', 'Project root', '.')
   .action(async (taskId: string, options) => {
@@ -143,6 +183,30 @@ function print(value: unknown, json: boolean): void {
   }
   const task = value as { id: string; status: string; phase: string; retry: number; maxRetry: number };
   process.stdout.write(`${task.id} ${task.status} ${task.phase} retry=${task.retry}/${task.maxRetry}\n`);
+}
+
+function printInspection(
+  inspection: { task: { id: string; status: string; phase: string }; usage: unknown; timeline: TraceSpanRecord[] },
+  includeTimeline: boolean,
+): void {
+  process.stdout.write(`${inspection.task.id} ${inspection.task.status} ${inspection.task.phase}\n`);
+  process.stdout.write(`Usage: ${JSON.stringify(inspection.usage)}\n`);
+  if (!includeTimeline) return;
+  process.stdout.write('Timeline:\n');
+  for (const span of inspection.timeline) {
+    const duration = span.durationMs === undefined ? '-' : `${span.durationMs}ms`;
+    const parent = span.parentSpanId ? ` parent=${span.parentSpanId.slice(0, 8)}` : '';
+    const reason = span.reasonCode ? ` reason=${span.reasonCode}` : '';
+    process.stdout.write(`  ${span.startedAt} ${span.kind.padEnd(9)} ${span.status.padEnd(7)} ${duration.padStart(8)} ${span.name}${parent}${reason}\n`);
+  }
+}
+
+function readTaskLogs(projectRoot: string, taskId: string): string {
+  try {
+    return new HarnessTaskLog(projectRoot).read(taskId);
+  } catch {
+    return '';
+  }
 }
 
 function integrationMetadata(metadata: Record<string, unknown>): TaskWorktrees {

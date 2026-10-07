@@ -33,6 +33,57 @@ describe('Harness telemetry', () => {
     expect(telemetry.totalsSince(new Date('2026-09-21T00:00:00.000Z'))).toMatchObject({ calls: 1, claudeCalls: 1, actualCost: null });
   });
 
+  it('records nested workflow, phase, and agent spans in one timeline', async () => {
+    const times = [
+      new Date('2026-09-22T00:00:00.000Z'),
+      new Date('2026-09-22T00:00:00.100Z'),
+      new Date('2026-09-22T00:00:00.300Z'),
+      new Date('2026-09-22T00:00:00.500Z'),
+      new Date('2026-09-22T00:00:00.500Z'),
+    ];
+    const traced = new TelemetryManager(history, () => times.shift() ?? new Date('2026-09-22T00:00:00.500Z'));
+    await traced.trace('TASK-001', 'WORKFLOW_EXECUTE', 'workflow', { resuming: false }, async () => {
+      const handle = traced.start('TASK-001', 'codex-1', 'codex');
+      traced.finish(handle, { status: 'success', source: 'UNAVAILABLE', billingMode: 'SUBSCRIPTION' });
+    });
+
+    const timeline = traced.timeline('TASK-001');
+    expect(timeline).toHaveLength(2);
+    const workflow = timeline.find((span) => span.kind === 'workflow')!;
+    const agent = timeline.find((span) => span.kind === 'agent')!;
+    expect(workflow).toMatchObject({ name: 'WORKFLOW_EXECUTE', status: 'success', durationMs: 500 });
+    expect(agent).toMatchObject({ name: 'codex-1', status: 'success', durationMs: 200, parentSpanId: workflow.spanId });
+  });
+
+  it('records a stable reason code without persisting an exception message', async () => {
+    const times = [new Date('2026-09-22T00:00:00.000Z'), new Date('2026-09-22T00:00:01.000Z')];
+    const traced = new TelemetryManager(history, () => times.shift() ?? new Date('2026-09-22T00:00:01.000Z'));
+    await expect(traced.trace('TASK-001', 'QUALITY_CHECK', 'phase', {}, async () => {
+      throw new Error('sensitive raw failure text');
+    })).rejects.toThrow('sensitive raw failure text');
+    const [span] = traced.timeline('TASK-001');
+    expect(span).toMatchObject({ status: 'failed', reasonCode: 'INTERNAL_LOGIC_ERROR' });
+    expect(JSON.stringify(span)).not.toContain('sensitive raw failure text');
+  });
+
+  it('lets a completed action classify its business result as failed', async () => {
+    const times = [new Date('2026-09-22T00:00:00.000Z'), new Date('2026-09-22T00:00:01.000Z')];
+    const traced = new TelemetryManager(history, () => times.shift() ?? new Date('2026-09-22T00:00:01.000Z'));
+    await traced.trace(
+      'TASK-001',
+      'WORKFLOW_EXECUTE',
+      'workflow',
+      {},
+      async () => ({ status: 'FAILED', errorCode: 'GIT_REPO_MISSING' }),
+      (result) => ({ status: 'failed', reasonCode: result.errorCode, attributes: { taskStatus: result.status } }),
+    );
+    expect(traced.timeline('TASK-001')[0]).toMatchObject({
+      status: 'failed',
+      reasonCode: 'GIT_REPO_MISSING',
+      attributes: { taskStatus: 'FAILED' },
+    });
+  });
+
   it('sums actual token and cost data only when supplied', () => {
     const handle = telemetry.start('TASK-001', 'codex-1', 'codex');
     telemetry.finish(handle, {

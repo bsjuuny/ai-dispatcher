@@ -45,9 +45,10 @@ describe('dashboard server', () => {
     await waitForTerminal(base, task.id);
 
     const detail = await fetch(`${base}/api/tasks/${task.id}`);
-    const body = await detail.json() as { originalRequest: unknown; requestPolicy: string };
+    const body = await detail.json() as { originalRequest: unknown; requestPolicy: string; timeline: Array<{ name: string }> };
     expect(body.originalRequest).toBeNull();
     expect(body.requestPolicy).toContain('encrypted locally');
+    expect(body.timeline.length).toBeGreaterThan(0);
 
     const retried = await fetch(`${base}/api/tasks/${task.id}/retry`, {
       method: 'POST',

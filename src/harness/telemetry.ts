@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { DispatcherError } from '../models/error.js';
+import { scrubSecrets } from '../logging/redaction.js';
+import { DispatcherError, isDispatcherError } from '../models/error.js';
 import type { HarnessConfig } from './config.js';
 
 export type UsageSource = 'ACTUAL' | 'ESTIMATED' | 'UNAVAILABLE';
@@ -65,6 +67,34 @@ export interface AgentUsageWindow {
   actualCost: number | null;
 }
 
+export type TraceSpanKind = 'workflow' | 'phase' | 'operation' | 'agent';
+export type TraceSpanStatus = 'running' | 'success' | 'failed' | 'blocked' | 'timeout';
+
+export interface TraceSpanRecord {
+  spanId: string;
+  taskId: string;
+  parentSpanId?: string;
+  kind: TraceSpanKind;
+  name: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  status: TraceSpanStatus;
+  reasonCode?: string;
+  attributes: Record<string, string | number | boolean | null>;
+}
+
+export interface TraceSpanHandle {
+  spanId: string;
+  taskId: string;
+  parentSpanId?: string;
+  kind: TraceSpanKind;
+  name: string;
+  startedAt: string;
+  startedMs: number;
+  attributes: TraceSpanRecord['attributes'];
+}
+
 export interface HarnessTelemetryStore {
   recordAgentCall(record: AgentCallRecord): void;
   reserveAgentCall(call: ActiveAgentCall, limits: AgentCallLimits): boolean;
@@ -73,9 +103,14 @@ export interface HarnessTelemetryStore {
   getAgentUsageSummary(taskId: string): AgentUsageSummary;
   getLatestAgentStatuses(): AgentLastStatus[];
   getAgentUsageSince(since: string): AgentUsageWindow;
+  startTraceSpan(record: TraceSpanRecord): void;
+  finishTraceSpan(record: TraceSpanRecord): void;
+  getTraceTimeline(taskId: string, now?: string): TraceSpanRecord[];
 }
 
 export class TelemetryManager {
+  private readonly traceContext = new AsyncLocalStorage<{ taskId: string; spanId: string }>();
+
   constructor(
     private readonly store: HarnessTelemetryStore,
     private readonly now: () => Date = () => new Date(),
@@ -83,6 +118,92 @@ export class TelemetryManager {
 
   start(taskId: string, agent: string, provider: AgentProvider): AgentCallHandle {
     return this.reserve(taskId, agent, provider, { providerMax: Number.POSITIVE_INFINITY }, provider === 'jev' ? 10 : 65);
+  }
+
+  startSpan(
+    taskId: string,
+    name: string,
+    kind: TraceSpanKind,
+    attributes: TraceSpanRecord['attributes'] = {},
+  ): TraceSpanHandle {
+    const started = this.now();
+    const context = this.traceContext.getStore();
+    const handle: TraceSpanHandle = {
+      spanId: randomUUID(),
+      taskId,
+      parentSpanId: context?.taskId === taskId ? context.spanId : undefined,
+      kind,
+      name,
+      startedAt: started.toISOString(),
+      startedMs: started.getTime(),
+      attributes: sanitizeAttributes(attributes),
+    };
+    this.store.startTraceSpan({
+      spanId: handle.spanId,
+      taskId,
+      parentSpanId: handle.parentSpanId,
+      kind,
+      name,
+      startedAt: handle.startedAt,
+      status: 'running',
+      attributes: handle.attributes,
+    });
+    return handle;
+  }
+
+  finishSpan(
+    handle: TraceSpanHandle,
+    status: Exclude<TraceSpanStatus, 'running'>,
+    options: { reasonCode?: string; attributes?: TraceSpanRecord['attributes'] } = {},
+  ): TraceSpanRecord {
+    const finished = this.now();
+    const record: TraceSpanRecord = {
+      spanId: handle.spanId,
+      taskId: handle.taskId,
+      parentSpanId: handle.parentSpanId,
+      kind: handle.kind,
+      name: handle.name,
+      startedAt: handle.startedAt,
+      finishedAt: finished.toISOString(),
+      durationMs: Math.max(0, finished.getTime() - handle.startedMs),
+      status,
+      reasonCode: options.reasonCode,
+      attributes: sanitizeAttributes({ ...handle.attributes, ...(options.attributes ?? {}) }),
+    };
+    this.store.finishTraceSpan(record);
+    return record;
+  }
+
+  async trace<T>(
+    taskId: string,
+    name: string,
+    kind: TraceSpanKind,
+    attributes: TraceSpanRecord['attributes'],
+    action: () => Promise<T>,
+    classifyResult?: (result: T) => {
+      status: Exclude<TraceSpanStatus, 'running'>;
+      reasonCode?: string;
+      attributes?: TraceSpanRecord['attributes'];
+    },
+  ): Promise<T> {
+    const handle = this.startSpan(taskId, name, kind, attributes);
+    return this.traceContext.run({ taskId, spanId: handle.spanId }, async () => {
+      let result: T;
+      try {
+        result = await action();
+      } catch (cause) {
+        const reasonCode = isDispatcherError(cause) ? cause.code : 'INTERNAL_LOGIC_ERROR';
+        this.tryFinishSpan(handle, traceFailureStatus(reasonCode), { reasonCode });
+        throw cause;
+      }
+      const completion = classifyResult?.(result) ?? { status: 'success' as const };
+      this.tryFinishSpan(handle, completion.status, completion);
+      return result;
+    });
+  }
+
+  timeline(taskId: string): TraceSpanRecord[] {
+    return this.store.getTraceTimeline(taskId, this.now().toISOString());
   }
 
   startWithBudget(
@@ -129,6 +250,17 @@ export class TelemetryManager {
         taskId,
       });
     }
+    const context = this.traceContext.getStore();
+    this.store.startTraceSpan({
+      spanId: handle.callId,
+      taskId,
+      parentSpanId: context?.taskId === taskId ? context.spanId : undefined,
+      kind: 'agent',
+      name: agent,
+      startedAt: handle.startedAt,
+      status: 'running',
+      attributes: { agent, provider },
+    });
     return handle;
   }
 
@@ -148,6 +280,23 @@ export class TelemetryManager {
       ...input,
     };
     this.store.completeAgentCall(record);
+    this.store.finishTraceSpan({
+      spanId: handle.callId,
+      taskId: handle.taskId,
+      kind: 'agent',
+      name: handle.agent,
+      startedAt: handle.startedAt,
+      finishedAt: record.finishedAt,
+      durationMs: record.durationMs,
+      status: input.status === 'timeout' ? 'timeout' : input.status,
+      reasonCode: input.status === 'success' ? undefined : `AGENT_${input.status.toUpperCase()}`,
+      attributes: {
+        agent: handle.agent,
+        provider: handle.provider,
+        source: input.source,
+        billingMode: input.billingMode,
+      },
+    });
     return record;
   }
 
@@ -161,6 +310,18 @@ export class TelemetryManager {
 
   totalsSince(since: Date): AgentUsageWindow {
     return this.store.getAgentUsageSince(since.toISOString());
+  }
+
+  private tryFinishSpan(
+    handle: TraceSpanHandle,
+    status: Exclude<TraceSpanStatus, 'running'>,
+    options: { reasonCode?: string; attributes?: TraceSpanRecord['attributes'] } = {},
+  ): void {
+    try {
+      this.finishSpan(handle, status, options);
+    } catch {
+      // Trace finalization must never replace the workflow's real result or error.
+    }
   }
 }
 
@@ -181,4 +342,20 @@ export function checkCallBudget(
   const used = provider === 'codex' ? summary.codexCalls : provider === 'jev' ? summary.jevCalls : summary.claudeCalls;
   const limit = provider === 'codex' ? budget.codex.max_calls : provider === 'claude' ? budget.claude.max_calls : Number.POSITIVE_INFINITY;
   return used < limit ? { allowed: true } : { allowed: false, reason: `${provider} call budget exhausted (${used}/${limit}).` };
+}
+
+function traceFailureStatus(reasonCode: string): Exclude<TraceSpanStatus, 'running'> {
+  if (reasonCode.includes('TIMEOUT')) return 'timeout';
+  if (reasonCode.includes('BLOCKED') || reasonCode === 'BUDGET_EXCEEDED') return 'blocked';
+  return 'failed';
+}
+
+function sanitizeAttributes(attributes: TraceSpanRecord['attributes']): TraceSpanRecord['attributes'] {
+  const sanitized: TraceSpanRecord['attributes'] = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(key)) continue;
+    if (typeof value === 'string') sanitized[key] = scrubSecrets(value).slice(0, 256);
+    else if (typeof value === 'number' || typeof value === 'boolean' || value === null) sanitized[key] = value;
+  }
+  return sanitized;
 }

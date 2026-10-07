@@ -117,6 +117,21 @@ const MIGRATIONS: string[] = [
     FOREIGN KEY (task_id) REFERENCES harness_tasks (task_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_harness_agent_activity_task_id ON harness_agent_activity (task_id, started_at)`,
+  `CREATE TABLE IF NOT EXISTS harness_trace_spans (
+    span_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    parent_span_id TEXT,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms INTEGER,
+    status TEXT NOT NULL,
+    reason_code TEXT,
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    FOREIGN KEY (task_id) REFERENCES harness_tasks (task_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_harness_trace_spans_task_id ON harness_trace_spans (task_id, started_at)`,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

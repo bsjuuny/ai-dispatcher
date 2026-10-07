@@ -61,7 +61,8 @@ export class HarnessWorkflow {
       const lease = this.deps.workflowLeases.acquire(taskId);
       try {
         const github = this.deps.githubFactory(delivery.integrationPath);
-        const pullRequest = await github.verifiedPullRequest(delivery.branch, delivery.revision, delivery.baseBranch);
+        const pullRequest = await this.deps.telemetry.trace(taskId, 'MERGE_VERIFY', 'operation', { resuming: true }, () =>
+          github.verifiedPullRequest(delivery.branch, delivery.revision, delivery.baseBranch));
         if (pullRequest.state !== 'MERGED') return task;
         this.deps.tasks.recordMetadata(taskId, { pullRequest, delivery: { ...delivery, state: 'MERGED' } });
         this.deps.log.append(taskId, 'resume.merge-confirmed', { revision: delivery.revision });
@@ -91,24 +92,25 @@ export class HarnessWorkflow {
       const github = this.deps.githubFactory(delivery.integrationPath);
       try {
       if (delivery.state === 'COMMITTED') {
-        await github.pushIntegration(taskId);
+        await this.deps.telemetry.trace(taskId, 'PUSH', 'phase', { resuming: true }, () => github.pushIntegration(taskId));
         delivery.state = 'PUSHED';
         this.deps.tasks.recordMetadata(taskId, { delivery });
       }
       if (!task.metadata['pullRequest']) {
-        let pullRequest;
-        try {
-          pullRequest = await github.pullRequest(delivery.branch);
-        } catch (cause) {
-          if (!isDispatcherError(cause) || cause.code !== 'PR_CREATION_FAILED' || delivery.state !== 'PUSHED') throw cause;
-          pullRequest = await github.createPullRequest({
-            taskId,
-            branch: delivery.branch,
-            baseBranch: delivery.baseBranch,
-            title: task.title,
-            body: `## Harness Task\n${taskId}\n\nResumed from a persisted delivery checkpoint.`,
-          });
-        }
+        const pullRequest = await this.deps.telemetry.trace(taskId, 'PR_RECONCILE', 'operation', { resuming: true }, async () => {
+          try {
+            return await github.pullRequest(delivery.branch);
+          } catch (cause) {
+            if (!isDispatcherError(cause) || cause.code !== 'PR_CREATION_FAILED' || delivery.state !== 'PUSHED') throw cause;
+            return github.createPullRequest({
+              taskId,
+              branch: delivery.branch,
+              baseBranch: delivery.baseBranch,
+              title: task.title,
+              body: `## Harness Task\n${taskId}\n\nResumed from a persisted delivery checkpoint.`,
+            });
+          }
+        });
         delivery.state = 'PR_CREATED';
         this.deps.tasks.recordMetadata(taskId, { pullRequest, delivery });
       }
@@ -144,7 +146,14 @@ export class HarnessWorkflow {
   async execute(taskId: string, requirement: string, resuming = false): Promise<HarnessTaskRecord> {
     const lease = this.deps.workflowLeases.acquire(taskId);
     try {
-      return await this.executeWithLease(taskId, requirement, resuming);
+      return await this.deps.telemetry.trace(
+        taskId,
+        resuming ? 'WORKFLOW_RESUME' : 'WORKFLOW_EXECUTE',
+        'workflow',
+        { resuming },
+        () => this.executeWithLease(taskId, requirement, resuming),
+        workflowCompletion,
+      );
     } finally {
       this.deps.workflowLeases.release(lease);
     }
@@ -163,40 +172,48 @@ export class HarnessWorkflow {
       let route = resuming ? parseRoute(existing.metadata) : undefined;
       if (!route) {
         tasks.enterPhase(taskId, 'ROUTING');
-        route = await this.route(taskId, requirement);
+        route = await this.deps.telemetry.trace(taskId, 'ROUTING', 'phase', {}, () => this.route(taskId, requirement));
         tasks.recordRoute(taskId, route as unknown as Record<string, unknown> & { complexity: string });
         artifacts.writeJson(taskId, 'route', route);
         this.deps.log.append(taskId, 'routing.completed', { complexity: route.complexity, risk: route.risk, source: route.source });
       }
 
       const taskWorktree = (resuming ? parseIntegration(existing.metadata) : undefined)
-        ?? await this.deps.git.createTaskWorktree(taskId, config.git.base_branch);
+        ?? await this.deps.telemetry.trace(
+          taskId,
+          'WORKTREE_SETUP',
+          'operation',
+          {},
+          () => this.deps.git.createTaskWorktree(taskId, config.git.base_branch),
+        );
       tasks.recordMetadata(taskId, { integration: taskWorktree });
 
       let plan = resuming ? resumePlan(existing.metadata, requirement, route) : undefined;
       let specialistContext: string[] = [];
       if (!plan && route.needSpecialist) {
-        const specialist = await new ClaudeSpecialistService(runtime).analyze({
-          requirement,
-          domain: route.risk,
-          evidence: [],
-          workingDirectory: taskWorktree.integrationPath,
-          timeoutMs: minutes(config.timeouts.claude_minutes),
-        });
+        const specialist = await this.deps.telemetry.trace(taskId, 'SPECIALIST_ANALYSIS', 'operation', { risk: route.risk }, () =>
+          new ClaudeSpecialistService(runtime).analyze({
+            requirement,
+            domain: route.risk,
+            evidence: [],
+            workingDirectory: taskWorktree.integrationPath,
+            timeoutMs: minutes(config.timeouts.claude_minutes),
+          }));
         specialistContext = [specialist.output];
         artifacts.writeJson(taskId, 'specialist', { state: specialist.state, output: scrubSecrets(specialist.output).slice(0, 12_000) });
       }
 
       if (!plan) {
         tasks.enterPhase(taskId, 'PLANNING');
-        plan = route.needArchitect
-          ? await new ArchitectService(runtime).plan({
+        plan = await this.deps.telemetry.trace(taskId, 'PLANNING', 'phase', { architect: route.needArchitect }, async () =>
+          route.needArchitect
+          ? new ArchitectService(runtime).plan({
               requirement,
               workingDirectory: taskWorktree.integrationPath,
               timeoutMs: minutes(config.timeouts.claude_minutes),
               repositoryContext: specialistContext,
             })
-          : singleTaskPlan(requirement, route.risk);
+          : singleTaskPlan(requirement, route.risk));
       }
       const persistedPlan = persistentPlan(plan, route.needArchitect);
       const completedTaskIds = resuming ? completedDagTaskIds(existing.metadata) : [];
@@ -210,7 +227,8 @@ export class HarnessWorkflow {
 
       const subtaskWorktrees = new Map<string, SubtaskWorktree>(parseSubtaskWorktrees(existing.metadata).map((worktree) => [worktree.subtaskId, worktree]));
       tasks.enterPhase(taskId, 'CODEX_IMPLEMENT');
-      const pool = await new CodexWorkerPool(runtime).execute({
+      const pool = await this.deps.telemetry.trace(taskId, 'CODEX_IMPLEMENT', 'phase', { workers: route.codexWorkers }, () =>
+        new CodexWorkerPool(runtime).execute({
         tasks: plan.tasks,
         completedTaskIds,
         workerCount: route.codexWorkers,
@@ -224,7 +242,7 @@ export class HarnessWorkflow {
         onTaskSucceeded: async ({ task: dagTask, workerName, runtimeKey }) => {
           const worktree = subtaskWorktrees.get(dagTask.id);
           if (!worktree) throw new Error(`Missing worktree for ${dagTask.id}.`);
-          let quality = await this.runSubtaskQuality(taskId, dagTask.id, worktree.path, 0);
+          let quality = await this.traceSubtaskQuality(taskId, dagTask.id, worktree.path, 0);
           let subtaskRetry = 0;
           while (!quality.passed && subtaskRetry < config.budget.task.max_retries) {
             subtaskRetry += 1;
@@ -241,7 +259,7 @@ export class HarnessWorkflow {
                 `Deterministic quality failures: ${JSON.stringify(quality.stages.filter((stage) => stage.status === 'FAIL' || stage.status === 'TIMEOUT'))}`,
               ].join('\n'),
             });
-            quality = await this.runSubtaskQuality(taskId, dagTask.id, worktree.path, subtaskRetry);
+            quality = await this.traceSubtaskQuality(taskId, dagTask.id, worktree.path, subtaskRetry);
           }
           if (!quality.passed) throw new DispatcherError({ code: quality.errorCode ?? 'VALIDATION_FAILED', message: `Subtask ${dagTask.id} failed quality: ${quality.failedStages.join(', ') || quality.errorCode}.`, retryable: true, taskId });
           await this.deps.git.commitSubtask(worktree, `feat(${taskId.toLowerCase()}): ${dagTask.title}`, dagTask.files);
@@ -249,19 +267,22 @@ export class HarnessWorkflow {
           if (merged.status === 'CONFLICT') throw new DispatcherError({ code: 'GIT_COMMAND_FAILED', message: `Merge conflict for ${dagTask.id}; automatic conflict resolution was not attempted.`, retryable: false, taskId });
         },
         onUpdate: (snapshot) => tasks.recordMetadata(taskId, { dag: route.needArchitect ? snapshot : snapshot.map(redactDirectTask) }),
-      });
+        }));
       if (!pool.succeeded) throw new DispatcherError({ code: 'AGENT_FAILED', message: 'One or more Codex DAG tasks failed.', retryable: true, taskId });
       tasks.recordMetadata(taskId, { maxParallelObserved: pool.maxParallelObserved });
       this.deps.log.append(taskId, 'implementation.completed', { maxParallelObserved: pool.maxParallelObserved });
 
       tasks.enterPhase(taskId, 'INTEGRATION');
-      const outcome = await this.verifyWithRetries(taskId, requirement, route, taskWorktree, runtime);
+      const outcome = await this.deps.telemetry.trace(taskId, 'INTEGRATION', 'phase', {}, () =>
+        this.verifyWithRetries(taskId, requirement, route, taskWorktree, runtime));
       if (outcome.decision !== 'PASS') return tasks.block(taskId, 'FINAL_GATE_STOP');
 
       tasks.enterPhase(taskId, 'COMMIT');
-      await this.deps.git.assertSafeIntegrationChanges(taskWorktree, plan.tasks.flatMap((task) => task.files));
       const github = this.deps.githubFactory(taskWorktree.integrationPath);
-      const revision = await github.commitIntegration(taskId, titleFromRequirement(requirement));
+      const revision = await this.deps.telemetry.trace(taskId, 'COMMIT', 'phase', {}, async () => {
+        await this.deps.git.assertSafeIntegrationChanges(taskWorktree, plan.tasks.flatMap((task) => task.files));
+        return github.commitIntegration(taskId, titleFromRequirement(requirement));
+      });
       const delivery = {
         branch: taskWorktree.integrationBranch,
         integrationPath: taskWorktree.integrationPath,
@@ -275,16 +296,17 @@ export class HarnessWorkflow {
         return tasks.enterPhase(taskId, 'WAITING_HUMAN', { status: 'WAITING' });
       }
       tasks.enterPhase(taskId, 'PUSH');
-      await github.pushIntegration(taskId);
+      await this.deps.telemetry.trace(taskId, 'PUSH', 'phase', {}, () => github.pushIntegration(taskId));
       tasks.recordMetadata(taskId, { delivery: { ...delivery, state: 'PUSHED' } });
       tasks.enterPhase(taskId, 'PR_CREATE');
-      const pullRequest = await github.createPullRequest({
-        taskId,
-        branch: taskWorktree.integrationBranch,
-        baseBranch: taskWorktree.baseRef,
-        title: titleFromRequirement(requirement),
-        body: pullRequestBody(taskId, plan, outcome.quality),
-      });
+      const pullRequest = await this.deps.telemetry.trace(taskId, 'PR_CREATE', 'phase', {}, () =>
+        github.createPullRequest({
+          taskId,
+          branch: taskWorktree.integrationBranch,
+          baseBranch: taskWorktree.baseRef,
+          title: titleFromRequirement(requirement),
+          body: pullRequestBody(taskId, plan, outcome.quality),
+        }));
       tasks.recordMetadata(taskId, {
         pullRequest,
         delivery: { ...delivery, state: 'PR_CREATED' },
@@ -327,32 +349,38 @@ export class HarnessWorkflow {
   ): Promise<{ decision: string; quality: QualityGateResult; review: ClaudeReview }> {
     const { tasks, config, artifacts } = this.deps;
     tasks.enterPhase(taskId, 'QUALITY_CHECK');
-    const quality = await this.deps.quality.run({ cwd: taskWorktree.integrationPath, commands: config.quality, timeoutMs: this.remainingTimeout(taskId, minutes(config.timeouts.quality_minutes)) });
+    const quality = await this.deps.telemetry.trace(taskId, 'QUALITY_CHECK', 'phase', {}, () =>
+      this.deps.quality.run({ cwd: taskWorktree.integrationPath, commands: config.quality, timeoutMs: this.remainingTimeout(taskId, minutes(config.timeouts.quality_minutes)) }));
     artifacts.writeJson(taskId, 'quality', quality);
     tasks.recordMetadata(taskId, { quality });
-    const diff = await this.deps.git.diff(taskWorktree);
-    const changedFiles = await this.deps.git.changedFiles(taskWorktree);
+    const { diff, changedFiles } = await this.deps.telemetry.trace(taskId, 'INTEGRATION_DIFF', 'operation', {}, async () => ({
+      diff: await this.deps.git.diff(taskWorktree),
+      changedFiles: await this.deps.git.changedFiles(taskWorktree),
+    }));
     tasks.enterPhase(taskId, 'CLAUDE_REVIEW');
-    const review: ClaudeReview = route.needReviewer
-      ? await new ClaudeReviewerService(runtime).review({ requirement, diff, changedFiles, quality, workingDirectory: taskWorktree.integrationPath, timeoutMs: minutes(config.timeouts.claude_minutes) })
-      : { verdict: 'APPROVE', issues: [] };
+    const review: ClaudeReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: route.needReviewer }, async () =>
+      route.needReviewer
+        ? new ClaudeReviewerService(runtime).review({ requirement, diff, changedFiles, quality, workingDirectory: taskWorktree.integrationPath, timeoutMs: minutes(config.timeouts.claude_minutes) })
+        : { verdict: 'APPROVE', issues: [] });
     artifacts.writeJson(taskId, 'review', review);
     tasks.recordMetadata(taskId, { review, changedFiles });
     tasks.enterPhase(taskId, 'JEV_FINAL_GATE');
     const current = tasks.get(taskId);
-    const handle = this.deps.telemetry.start(taskId, 'jev-final-gate', 'jev');
-    let gate;
-    try {
-      gate = await this.deps.finalGate.decide({ quality, review, retry: current.retry, maxRetry: current.maxRetry });
-      this.deps.telemetry.finish(handle, {
-        status: 'success',
-        source: gate.source === 'jev' ? 'ACTUAL' : 'UNAVAILABLE',
-        billingMode: gate.source === 'jev' ? 'API' : 'UNKNOWN',
-      });
-    } catch (cause) {
-      this.deps.telemetry.finish(handle, { status: 'failed', source: 'UNAVAILABLE', billingMode: 'UNKNOWN' });
-      throw cause;
-    }
+    const gate = await this.deps.telemetry.trace(taskId, 'JEV_FINAL_GATE', 'phase', {}, async () => {
+      const handle = this.deps.telemetry.start(taskId, 'jev-final-gate', 'jev');
+      try {
+        const result = await this.deps.finalGate.decide({ quality, review, retry: current.retry, maxRetry: current.maxRetry });
+        this.deps.telemetry.finish(handle, {
+          status: 'success',
+          source: result.source === 'jev' ? 'ACTUAL' : 'UNAVAILABLE',
+          billingMode: result.source === 'jev' ? 'API' : 'UNKNOWN',
+        });
+        return result;
+      } catch (cause) {
+        this.deps.telemetry.finish(handle, { status: 'failed', source: 'UNAVAILABLE', billingMode: 'UNKNOWN' });
+        throw cause;
+      }
+    });
     artifacts.writeJson(taskId, 'final-gate', gate);
     tasks.recordMetadata(taskId, { finalGate: gate });
     return { decision: gate.decision, quality, review };
@@ -414,7 +442,8 @@ export class HarnessWorkflow {
 
   private async waitForCi(taskId: string, branch: string, github: GitHubManager, resumed: boolean): Promise<HarnessTaskRecord> {
     const timeoutMs = this.remainingTimeout(taskId, minutes(this.deps.config.timeouts.ci_minutes));
-    const checks = await github.waitForRequiredChecks(branch, timeoutMs);
+    const checks = await this.deps.telemetry.trace(taskId, 'CI_WAIT', 'phase', { resumed }, () =>
+      github.waitForRequiredChecks(branch, timeoutMs));
     this.deps.artifacts.writeJson(taskId, 'ci', checks);
     this.deps.tasks.recordMetadata(taskId, { ci: checks });
     const failed = checks.filter((check) => check.bucket === 'fail' || check.bucket === 'cancel');
@@ -429,12 +458,13 @@ export class HarnessWorkflow {
     return this.deps.tasks.enterPhase(taskId, 'WAITING_HUMAN', { status: 'WAITING' });
   }
 
-  private async runSubtaskQuality(taskId: string, subtaskId: string, cwd: string, attempt: number): Promise<QualityGateResult> {
-    const quality = await this.deps.quality.run({
-      cwd,
-      commands: this.deps.config.quality,
-      timeoutMs: this.remainingTimeout(taskId, minutes(this.deps.config.timeouts.quality_minutes)),
-    });
+  private async traceSubtaskQuality(taskId: string, subtaskId: string, cwd: string, attempt: number): Promise<QualityGateResult> {
+    const quality = await this.deps.telemetry.trace(taskId, 'SUBTASK_QUALITY', 'operation', { subtaskId, attempt }, () =>
+      this.deps.quality.run({
+        cwd,
+        commands: this.deps.config.quality,
+        timeoutMs: this.remainingTimeout(taskId, minutes(this.deps.config.timeouts.quality_minutes)),
+      }));
     const suffix = attempt === 0 ? '' : `-retry-${attempt}`;
     this.deps.artifacts.writeJson(taskId, `quality-${subtaskId}${suffix}`, quality);
     return quality;
@@ -479,6 +509,23 @@ function titleFromRequirement(requirement: string): string {
 
 function minutes(value: number): number {
   return value * 60_000;
+}
+
+function workflowCompletion(task: HarnessTaskRecord): {
+  status: 'success' | 'failed' | 'blocked';
+  reasonCode?: string;
+  attributes: { taskStatus: HarnessTaskRecord['status']; terminalPhase: HarnessTaskRecord['phase'] };
+} {
+  const status = task.status === 'FAILED'
+    ? 'failed'
+    : ['BLOCKED', 'BUDGET_BLOCKED', 'ABORTED'].includes(task.status)
+      ? 'blocked'
+      : 'success';
+  return {
+    status,
+    reasonCode: status === 'success' ? undefined : task.errorCode ?? task.status,
+    attributes: { taskStatus: task.status, terminalPhase: task.phase },
+  };
 }
 
 function pullRequestBody(taskId: string, plan: ArchitectPlan, quality: QualityGateResult): string {

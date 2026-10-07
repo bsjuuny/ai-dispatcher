@@ -102,6 +102,20 @@ ai-dispatcher portable assemble <dir>  # USB용 오프라인 포터블 키트 �
 ai-dispatcher portable seal <dir>      # 자산 변경 후 검토된 키트 무결성 잠금 재생성
 ```
 
+Harness 작업은 SQLite에 workflow/phase/agent span을 연결해서 저장합니다. 실행 중이거나 실패한
+작업의 병목과 재시도 위치는 다음 명령으로 확인할 수 있습니다.
+
+```bash
+harness inspect TASK-001 --project . --timeline
+harness inspect TASK-001 --project . --json
+harness diagnose TASK-001 --project .
+```
+
+`harness diagnose`는 기본적으로 `.ai-harness/diagnostics/`에 크기가 제한된 JSON 진단 번들을
+만듭니다. 여기에는 작업 상태, 타임라인, usage, 런타임, Git 상태가 포함되지만 요청 원문,
+에이전트 응답 원문, 환경변수 값, 프로젝트 절대경로는 포함되지 않습니다. 대시보드의 작업
+상세에서도 같은 타임라인을 waterfall 형태로 볼 수 있습니다.
+
 ### ContextClip 웹 자료를 Harness에 전달하기
 
 ContextClip으로 복사한 웹페이지는 작업 지시와 분리해서 전달합니다. Harness는 웹 자료를

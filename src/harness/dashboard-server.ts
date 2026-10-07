@@ -91,6 +91,7 @@ async function route(
       originalRequest: null,
       requestPolicy: 'Raw requests are encrypted locally for resume and are not returned by the dashboard API.',
       usage: ctx.telemetry.summary(task.id),
+      timeline: ctx.telemetry.timeline(task.id),
       route: task.metadata['route'],
       dag: task.metadata['dag'] ?? null,
       quality: task.metadata['quality'] ?? null,

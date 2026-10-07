@@ -14,7 +14,7 @@ import type {
   HarnessTaskRecord,
   HarnessTaskStatus,
 } from '../harness/types.js';
-import type { ActiveAgentCall, AgentCallLimits, AgentCallRecord, AgentLastStatus, AgentUsageSummary, AgentUsageWindow, HarnessTelemetryStore } from '../harness/telemetry.js';
+import type { ActiveAgentCall, AgentCallLimits, AgentCallRecord, AgentLastStatus, AgentUsageSummary, AgentUsageWindow, HarnessTelemetryStore, TraceSpanRecord } from '../harness/telemetry.js';
 
 /**
  * The only file with raw SQL in it - everything else gets typed functions. Doubles
@@ -218,6 +218,7 @@ export class HistoryRepository implements UsageStore, AuditSink, HarnessStateSto
     try {
       this.db.exec('BEGIN IMMEDIATE');
       inTransaction = true;
+      this.db.prepare('DELETE FROM harness_trace_spans WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM harness_agent_activity WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM harness_agent_calls WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM harness_phase_events WHERE task_id = ?').run(taskId);
@@ -241,6 +242,53 @@ export class HistoryRepository implements UsageStore, AuditSink, HarnessStateSto
         record.durationMs, record.status, record.inputTokens ?? null, record.outputTokens ?? null,
         record.cachedTokens ?? null, record.actualCost ?? null, record.source, record.billingMode],
     );
+  }
+
+  startTraceSpan(record: TraceSpanRecord): void {
+    this.run(
+      `INSERT INTO harness_trace_spans (
+        span_id, task_id, parent_span_id, kind, name, started_at, finished_at,
+        duration_ms, status, reason_code, attributes_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [record.spanId, record.taskId, record.parentSpanId ?? null, record.kind, record.name,
+        record.startedAt, record.finishedAt ?? null, record.durationMs ?? null, record.status,
+        record.reasonCode ?? null, JSON.stringify(record.attributes)],
+    );
+  }
+
+  finishTraceSpan(record: TraceSpanRecord): void {
+    this.run(
+      `UPDATE harness_trace_spans SET finished_at = ?, duration_ms = ?, status = ?,
+       reason_code = ?, attributes_json = ? WHERE span_id = ? AND task_id = ?`,
+      [record.finishedAt ?? null, record.durationMs ?? null, record.status, record.reasonCode ?? null,
+        JSON.stringify(record.attributes), record.spanId, record.taskId],
+    );
+  }
+
+  getTraceTimeline(taskId: string, now = new Date().toISOString()): TraceSpanRecord[] {
+    const nowMs = Date.parse(now);
+    const rows = this.db.prepare(
+      'SELECT * FROM harness_trace_spans WHERE task_id = ? ORDER BY started_at ASC, rowid ASC',
+    ).all(taskId) as Array<Record<string, unknown>>;
+    return rows.map((row) => {
+      const startedAt = row['started_at'] as string;
+      const finishedAt = (row['finished_at'] as string | null) ?? undefined;
+      return {
+        spanId: row['span_id'] as string,
+        taskId: row['task_id'] as string,
+        parentSpanId: (row['parent_span_id'] as string | null) ?? undefined,
+        kind: row['kind'] as TraceSpanRecord['kind'],
+        name: row['name'] as string,
+        startedAt,
+        finishedAt,
+        durationMs: finishedAt
+          ? Number(row['duration_ms'])
+          : Math.max(0, nowMs - Date.parse(startedAt)),
+        status: row['status'] as TraceSpanRecord['status'],
+        reasonCode: (row['reason_code'] as string | null) ?? undefined,
+        attributes: JSON.parse(row['attributes_json'] as string) as TraceSpanRecord['attributes'],
+      };
+    });
   }
 
   reserveAgentCall(call: ActiveAgentCall, limits: AgentCallLimits): boolean {
