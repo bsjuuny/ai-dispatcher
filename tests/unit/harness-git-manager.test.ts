@@ -120,6 +120,16 @@ describe('HarnessGitManager', () => {
     await manager.removeWorktree(task.integrationPath);
   });
 
+  it('does not stage anything when only asked to show the committed diff', async () => {
+    const test = fixture();
+    const manager = new HarnessGitManager(test.repo, test.worktrees);
+    const task = await manager.createTaskWorktree('TASK-013', 'master');
+    writeFileSync(join(task.integrationPath, 'scratch.txt'), 'work in progress\n');
+    expect(await manager.diff(task)).toBe('');
+    expect(await manager.changedFiles(task)).toEqual([]);
+    expect(git(task.integrationPath, ['status', '--porcelain'])).toBe('?? scratch.txt');
+  });
+
   it('aborts an ambiguous merge conflict instead of resolving it automatically', async () => {
     const test = fixture();
     const manager = new HarnessGitManager(test.repo, test.worktrees);

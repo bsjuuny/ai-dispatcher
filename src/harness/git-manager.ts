@@ -143,13 +143,16 @@ export class HarnessGitManager {
     }
   }
 
-  /** Changes from the base branch to a snapshot, including edits that are not committed yet. */
-  async diff(task: TaskWorktrees, tree?: string): Promise<string> {
-    return this.diffFromBase(task, [], tree ?? await this.snapshotIntegration(task));
+  /**
+   * Changes from the base branch to `tree`. Read-only: pass a snapshotIntegration()
+   * tree to include edits that are not committed yet.
+   */
+  async diff(task: TaskWorktrees, tree = 'HEAD'): Promise<string> {
+    return this.diffFromBase(task, [], tree);
   }
 
-  async changedFiles(task: TaskWorktrees, tree?: string): Promise<string[]> {
-    const output = await this.diffFromBase(task, ['--name-only'], tree ?? await this.snapshotIntegration(task));
+  async changedFiles(task: TaskWorktrees, tree = 'HEAD'): Promise<string[]> {
+    const output = await this.diffFromBase(task, ['--name-only'], tree);
     return output.split(/\r?\n/).map((file) => file.trim()).filter(Boolean);
   }
 
