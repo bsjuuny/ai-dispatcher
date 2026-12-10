@@ -107,7 +107,7 @@ The most important ones; the full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 
 
 ## License
 
-Not decided yet (currently `UNLICENSED`). No permission to use, modify or redistribute is granted until a license file is added.
+[Apache-2.0](LICENSE). Copyright 2026 bsjuuny (see [NOTICE](NOTICE)). Packages bundled into `dist/` are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Roadmap (planned, not implemented)
 

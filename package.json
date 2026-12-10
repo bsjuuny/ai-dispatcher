@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "description": "AI Development Control Plane - routes coding tasks between Claude Code, Codex, and local models (Ollama/llama.cpp), validates results with real build/test/lint, and cross-reviews with an independent AI before declaring success.",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "private": true,
   "bin": {
     "ai-dispatcher": "dist/cli.js",

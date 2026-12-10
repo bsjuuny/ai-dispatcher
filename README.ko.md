@@ -107,7 +107,7 @@ pnpm test
 
 ## 라이선스
 
-미정(현재 `UNLICENSED`). 라이선스 파일이 추가되기 전에는 사용·수정·재배포 권한이 부여되지 않습니다.
+[Apache-2.0](LICENSE). Copyright 2026 bsjuuny ([NOTICE](NOTICE)). `dist/`에 번들되는 패키지의 고지는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있습니다.
 
 ## 로드맵 (계획, 미구현)
 
