@@ -180,7 +180,91 @@ describe('HarnessWorkflow', () => {
     expect(recovered.metadata['delivery']).toMatchObject({ state: 'MERGED', revision: 'abc123' });
     state.close();
   });
+
+  it('shows the reviewer the retry edit that is about to be committed', async () => {
+    const reviewPrompts: string[] = [];
+    const { workflow, repo, worktrees, state } = reviewedWorkflow({
+      run: async (request) => {
+        if (request.kind === 'codex') {
+          const retry = request.prompt.startsWith('Retry implementation');
+          writeFileSync(join(request.workingDirectory, retry ? 'late.txt' : 'feature.txt'), retry ? 'added by retry\n' : 'first pass\n');
+          return agentResult(request, 'ok');
+        }
+        reviewPrompts.push(request.prompt);
+        return agentResult(request, reviewPrompts.length === 1
+          ? '{"verdict":"REVISE","issues":[{"severity":"medium","category":"correctness","message":"add the missing file"}]}'
+          : '{"verdict":"APPROVE","issues":[]}');
+      },
+    });
+
+    const result = await workflow.start('Add a feature');
+    expect(result.phase).toBe('WAITING_HUMAN');
+    expect(reviewPrompts).toHaveLength(2);
+    expect(reviewPrompts[1]).toContain('+added by retry');
+    expect(result.metadata['changedFiles']).toEqual(['feature.txt', 'late.txt']);
+    expect(git(join(worktrees, result.id, 'integration'), ['show', 'HEAD:late.txt'])).toBe('added by retry');
+    expect(git(repo, ['status', '--porcelain', '--', 'late.txt'])).toBe('');
+    state.close();
+  });
+
+  it('refuses to commit content that changed after the review', async () => {
+    const { workflow, worktrees, state } = reviewedWorkflow({
+      run: async (request) => {
+        if (request.kind === 'codex') writeFileSync(join(request.workingDirectory, 'feature.txt'), 'reviewed\n');
+        else writeFileSync(join(request.workingDirectory, 'unreviewed.txt'), 'written during review\n');
+        return agentResult(request, '{"verdict":"APPROVE","issues":[]}');
+      },
+    });
+
+    const result = await workflow.start('Add a feature');
+    expect(result).toMatchObject({ status: 'FAILED', errorCode: 'SAFETY_POLICY_VIOLATION' });
+    expect(git(join(worktrees, result.id, 'integration'), ['ls-tree', '--name-only', 'HEAD'])).not.toContain('unreviewed.txt');
+    state.close();
+  });
 });
+
+function agentResult(request: HarnessAgentRequest, output: string): HarnessAgentResult {
+  return { name: request.name, state: 'done', output, workspaceId: 'workspace', paneId: 'pane' };
+}
+
+function reviewedWorkflow(runtime: AgentRuntime) {
+  const root = mkdtempSync(join(tmpdir(), 'harness-review-'));
+  roots.push(root);
+  const repo = join(root, 'repo');
+  const worktrees = join(root, 'worktrees');
+  mkdirSync(repo);
+  mkdirSync(worktrees);
+  git(repo, ['init', '-b', 'master']);
+  git(repo, ['config', 'user.email', 'harness@example.invalid']);
+  git(repo, ['config', 'user.name', 'Harness Test']);
+  writeFileSync(join(repo, 'base.txt'), 'base\n');
+  git(repo, ['add', 'base.txt']);
+  git(repo, ['commit', '-m', 'initial']);
+  const config = parseHarnessConfig({
+    git: { base_branch: 'master', worktree_directory: worktrees },
+    pull_request: { auto_create: false, auto_merge: false },
+    quality: { test: [process.execPath, '-e', 'process.exit(0)'] },
+  });
+  const state = new HistoryRepository(openDatabase(':memory:'));
+  const route = { complexity: 'normal', risk: 'medium', source: 'deterministic-fallback', needArchitect: false, needReviewer: true, needSpecialist: false, codexWorkers: 1, parallel: false } as const;
+  const workflow = new HarnessWorkflow({
+    projectRoot: repo,
+    config,
+    tasks: new HarnessTaskManager(state, config.budget.task.max_retries),
+    telemetry: new TelemetryManager(state),
+    jev: { route: async () => route } as unknown as JevRouter,
+    finalGate: new JevFinalGate(unavailableJev),
+    runtime,
+    quality: new DeterministicQualityGate(),
+    artifacts: new ArtifactStore(repo),
+    git: new HarnessGitManager(repo, worktrees),
+    githubFactory: (path) => new GitHubManager(path),
+    log: new HarnessTaskLog(repo),
+    resumeEnvelopes: new ResumeEnvelopeStore(repo),
+    workflowLeases: new WorkflowLeaseManager(repo),
+  });
+  return { workflow, repo, worktrees, state };
+}
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();

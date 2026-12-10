@@ -39,6 +39,14 @@ export interface HarnessWorkflowDependencies {
   workflowLeases: WorkflowLeaseManager;
 }
 
+interface VerificationOutcome {
+  decision: string;
+  quality: QualityGateResult;
+  review: ClaudeReview;
+  /** Git tree id of the exact content that was reviewed. */
+  reviewedTree: string;
+}
+
 export class HarnessWorkflow {
   constructor(private readonly deps: HarnessWorkflowDependencies) {}
 
@@ -281,6 +289,7 @@ export class HarnessWorkflow {
       const github = this.deps.githubFactory(taskWorktree.integrationPath);
       const revision = await this.deps.telemetry.trace(taskId, 'COMMIT', 'phase', {}, async () => {
         await this.deps.git.assertSafeIntegrationChanges(taskWorktree, plan.tasks.flatMap((task) => task.files));
+        await this.deps.git.assertIntegrationUnchanged(taskWorktree, outcome.reviewedTree);
         return github.commitIntegration(taskId, titleFromRequirement(requirement));
       });
       const delivery = {
@@ -346,17 +355,21 @@ export class HarnessWorkflow {
     route: JevRouteDecision,
     taskWorktree: TaskWorktrees,
     runtime: AgentRuntime,
-  ): Promise<{ decision: string; quality: QualityGateResult; review: ClaudeReview }> {
+  ): Promise<VerificationOutcome> {
     const { tasks, config, artifacts } = this.deps;
     tasks.enterPhase(taskId, 'QUALITY_CHECK');
     const quality = await this.deps.telemetry.trace(taskId, 'QUALITY_CHECK', 'phase', {}, () =>
       this.deps.quality.run({ cwd: taskWorktree.integrationPath, commands: config.quality, timeoutMs: this.remainingTimeout(taskId, minutes(config.timeouts.quality_minutes)) }));
     artifacts.writeJson(taskId, 'quality', quality);
     tasks.recordMetadata(taskId, { quality });
-    const { diff, changedFiles } = await this.deps.telemetry.trace(taskId, 'INTEGRATION_DIFF', 'operation', {}, async () => ({
-      diff: await this.deps.git.diff(taskWorktree),
-      changedFiles: await this.deps.git.changedFiles(taskWorktree),
-    }));
+    const { diff, changedFiles, reviewedTree } = await this.deps.telemetry.trace(taskId, 'INTEGRATION_DIFF', 'operation', {}, async () => {
+      const tree = await this.deps.git.snapshotIntegration(taskWorktree);
+      return {
+        diff: await this.deps.git.diff(taskWorktree, tree),
+        changedFiles: await this.deps.git.changedFiles(taskWorktree, tree),
+        reviewedTree: tree,
+      };
+    });
     tasks.enterPhase(taskId, 'CLAUDE_REVIEW');
     const review: ClaudeReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: route.needReviewer }, async () =>
       route.needReviewer
@@ -383,7 +396,7 @@ export class HarnessWorkflow {
     });
     artifacts.writeJson(taskId, 'final-gate', gate);
     tasks.recordMetadata(taskId, { finalGate: gate });
-    return { decision: gate.decision, quality, review };
+    return { decision: gate.decision, quality, review, reviewedTree };
   }
 
   private async verifyWithRetries(
@@ -392,7 +405,7 @@ export class HarnessWorkflow {
     route: JevRouteDecision,
     taskWorktree: TaskWorktrees,
     runtime: AgentRuntime,
-  ): Promise<{ decision: string; quality: QualityGateResult; review: ClaudeReview }> {
+  ): Promise<VerificationOutcome> {
     let outcome = await this.verifyAndReview(taskId, requirement, route, taskWorktree, runtime);
     while (outcome.decision === 'RETRY_CODEX' || outcome.decision === 'ESCALATE_CLAUDE') {
       const retried = this.deps.tasks.retry(taskId);

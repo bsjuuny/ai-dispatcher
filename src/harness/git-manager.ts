@@ -127,14 +127,35 @@ export class HarnessGitManager {
     });
   }
 
-  async diff(task: TaskWorktrees): Promise<string> {
-    const result = await this.requireSuccess(['diff', `${task.baseRef}...HEAD`], task.integrationPath, 60_000);
-    return result.stdout;
+  /**
+   * Stages everything the final commit would pick up (`git add --all`) and returns
+   * the resulting tree id. The review is run against this tree, and the commit step
+   * refuses to proceed if the content no longer matches it.
+   */
+  async snapshotIntegration(task: TaskWorktrees): Promise<string> {
+    await this.requireSuccess(['add', '--all'], task.integrationPath, 60_000);
+    return (await this.requireSuccess(['write-tree'], task.integrationPath)).stdout.trim();
   }
 
-  async changedFiles(task: TaskWorktrees): Promise<string[]> {
-    const result = await this.requireSuccess(['diff', '--name-only', `${task.baseRef}...HEAD`], task.integrationPath, 60_000);
-    return result.stdout.split(/\r?\n/).map((file) => file.trim()).filter(Boolean);
+  async assertIntegrationUnchanged(task: TaskWorktrees, reviewedTree: string): Promise<void> {
+    if (await this.snapshotIntegration(task) !== reviewedTree) {
+      throw gitError('SAFETY_POLICY_VIOLATION', 'The integration worktree changed after it was reviewed; refusing to commit unreviewed content.');
+    }
+  }
+
+  /** Changes from the base branch to a snapshot, including edits that are not committed yet. */
+  async diff(task: TaskWorktrees, tree?: string): Promise<string> {
+    return this.diffFromBase(task, [], tree ?? await this.snapshotIntegration(task));
+  }
+
+  async changedFiles(task: TaskWorktrees, tree?: string): Promise<string[]> {
+    const output = await this.diffFromBase(task, ['--name-only'], tree ?? await this.snapshotIntegration(task));
+    return output.split(/\r?\n/).map((file) => file.trim()).filter(Boolean);
+  }
+
+  private async diffFromBase(task: TaskWorktrees, options: string[], tree: string): Promise<string> {
+    const base = (await this.requireSuccess(['merge-base', task.baseRef, 'HEAD'], task.integrationPath)).stdout.trim();
+    return (await this.requireSuccess(['diff', '--no-ext-diff', ...options, base, tree], task.integrationPath, 60_000)).stdout;
   }
 
   async removeWorktree(path: string, force = false): Promise<void> {
