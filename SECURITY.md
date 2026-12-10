@@ -22,6 +22,7 @@ This tool runs AI agents and your project's commands **on your machine with your
 - Local-model HTTP is restricted to loopback hosts.
 - `fix`/`implement` and the Harness work in git worktrees; auto-apply is off by default.
 - `ask`/`analyze`/`review` request read-only mode from the provider CLI.
-- The Harness refuses test deletion, newly skipped tests, and committing content that changed after review.
+- The Harness refuses test deletion, newly skipped tests, commits that touch `pull_request.protected_paths`, and committing content that changed after review.
+- A review that could not see all changed text is reported as incomplete, and a run with no check command is never auto-applied.
 
 Other gaps are listed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

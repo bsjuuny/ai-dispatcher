@@ -26,8 +26,8 @@ AI가 "됐다"고 말하는 것은 동작한다는 증거가 아닙니다. 에�
 | `fix`/`implement`와 Harness의 worktree 격리 | 테스트됨 | |
 | `ask`/`analyze`/`review` read-only 실행 | 테스트됨(전달 옵션) | 실제 강제는 각 CLI가 함 |
 | Harness 품질 게이트 | 테스트됨 | 명령이 하나도 없으면 실패 |
-| Dispatcher 검증 파이프라인 | 부분 | 명령이 없는 단계는 통과 처리, 검사 0개로도 성공 가능 |
-| 리뷰 단계 | 부분 | provider가 하나면 자기 리뷰, Harness는 사소하거나 위험이 낮은 작업의 리뷰 생략, 큰 diff는 잘림 |
+| Dispatcher 검증 파이프라인 | 테스트됨 | 검사가 0개면 "검증 안 됨"으로 보고하고 자동 반영하지 않음 |
+| 리뷰 단계 | 부분 | provider가 하나면 자기 리뷰, Harness는 사소하거나 위험이 낮은 작업의 리뷰를 생략하고 `SKIPPED`로 기록, 큰 diff는 나눠 리뷰하거나 미완료 처리 |
 | Harness: 리뷰한 내용 그대로 커밋 | 테스트됨 | 리뷰 뒤 worktree가 바뀌면 커밋 거부 |
 | Auto-Apply Safety Gate | 테스트됨 | 기본 꺼짐 |
 | 오프라인 mock 데모(`pnpm demo`) | 테스트됨 | |
@@ -37,7 +37,7 @@ AI가 "됐다"고 말하는 것은 동작한다는 증거가 아닙니다. 에�
 | llama.cpp, OpenAI-compatible | 실동작 미검증 | mock 테스트만 |
 | GitHub push/PR/CI 추적, Herdr, Jev | 실동작 미검증 | mock 테스트만 |
 | USB 포터블 오프라인 키트 | 구현됨 | 조립은 테스트됨, 오프라인 사용은 미검증 |
-| Harness `pull_request.protected_paths` | 미구현 | 설정은 받지만 읽는 코드가 없음 |
+| Harness `pull_request.protected_paths` | 테스트됨 | 보호 경로를 건드린 커밋은 거부(기본 목록: `.github/**`, `infra/**`, `terraform/**`, `database/migrations/**`, `security/**`, `auth/**`, `payment/**`) |
 
 ## 구조 요약
 
@@ -111,9 +111,7 @@ pnpm test
 
 ## 로드맵 (계획, 미구현)
 
-- `protected_paths` 적용 또는 삭제. 리뷰 생략과 검사 0개를 경고로 표시.
 - 차단된 실행의 patch 보존.
-- 전체를 리뷰할 수 없는 큰 diff는 차단.
 - Harness 에이전트의 역할별 권한 제한.
 - 증거를 남기는 실동작 end-to-end 검증, Linux CI, 의존성 갱신.
 
@@ -423,7 +421,7 @@ LM Studio·vLLM·LocalAI·text-generation-webui처럼 OpenAI API를 제공하는
 
 ### 검증과 fix loop
 
-`fix`/`implement` 작업은 실행 후: `git diff`(protected path 변경 여부 확인) → typecheck → lint → build → test 순서로 진행하며, 첫 실패에서 멈춥니다. 실패하면 실패한 단계의 출력이 후속 작업에 첨부되어 *같은* 구현자에게 다시 보내지고, 검증이 재실행됩니다 — `validation.maxFixAttempts`(기본 2)로 횟수가 제한되며, 절대 무한 반복하지 않습니다.
+`fix`/`implement` 작업은 실행 후: `git diff`(protected path 변경 여부 확인) → typecheck → lint → build → test 순서로 진행하며, 첫 실패에서 멈춥니다. 실패하면 실패한 단계의 출력이 후속 작업에 첨부되어 *같은* 구현자에게 다시 보내지고, 검증이 재실행됩니다 — `validation.maxFixAttempts`(기본 2)로 횟수가 제한되며, 절대 무한 반복하지 않습니다. 명령이 없는 단계는 건너뛰며, 실행된 검사가 하나도 없으면 "검증 안 됨"(최대 `SUCCESS_WITH_WARNING`)으로 보고하고 자동 반영하지 않습니다.
 
 명령어는 프로젝트에서 자동 감지되지만(`package.json` scripts + lockfile → pnpm/yarn/npm; `pom.xml` → Maven; `build.gradle(.kts)` → Gradle; `pyproject.toml` → pytest/ruff), 명시적인 `.ai-dispatcher.yml`이 항상 우선합니다:
 
@@ -436,7 +434,7 @@ validation:
 
 ### 리뷰
 
-검증을 통과하면 diff가 독립 리뷰어에게 전달됩니다 — 기본값은 이번 변경을 구현하지 *않은* provider입니다. 리뷰어에게는 정확성, 요구사항 준수, 회귀, 보안, 동시성, null 처리, 오류 처리, 리소스 누수, 성능, 유지보수성, 테스트 커버리지, 무관한 변경, 아키텍처 일관성을 확인하고 fenced JSON verdict로 답하도록 요청합니다. `request_changes`/`critical` 판정이 나오면 fix→재검증→재리뷰 사이클이 한 번 더 도는데, `review.maxReviewCycles`(기본 2)로 제한됩니다.
+검증을 통과하면 diff가 독립 리뷰어에게 전달됩니다 — 기본값은 이번 변경을 구현하지 *않은* provider입니다. 리뷰어에게는 정확성, 요구사항 준수, 회귀, 보안, 동시성, null 처리, 오류 처리, 리소스 누수, 성능, 유지보수성, 테스트 커버리지, 무관한 변경, 아키텍처 일관성을 확인하고 fenced JSON verdict로 답하도록 요청합니다. `request_changes`/`critical` 판정이 나오면 fix→재검증→재리뷰 사이클이 한 번 더 도는데, `review.maxReviewCycles`(기본 2)로 제한됩니다. 큰 patch는 약 200KB씩 나눠 최대 `review.maxDiffParts`(기본 5)회 리뷰합니다. 그보다 크거나 읽지 못한 변경이 있으면 리뷰 미완료로 `FAILED_REVIEW`가 됩니다.
 
 `Ready`(installed + authenticated + reachable) 상태인 provider가 하나뿐이면, 막혀서 멈추는 대신 스스로 리뷰합니다 — 다만 결과와 history에 `independentReview: false`가 기록되며, 독립 검수인 것처럼 조용히 위장하지 않습니다.
 
@@ -535,6 +533,7 @@ validation:
   maxFixAttempts: 2
 review:
   maxReviewCycles: 2
+  maxDiffParts: 5
   preferIndependentReviewer: true
 safety:
   protectedPaths: [.env, secrets/, production.yml]

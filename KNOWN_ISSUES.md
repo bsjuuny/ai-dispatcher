@@ -2,10 +2,10 @@
 
 ## Review and gating
 
-- **Large diffs are not reviewed in full.** The Harness reviewer prompt truncates the diff at 24,000 characters and the file list at 200 entries; the dispatcher reviewer receives a size-capped patch. The result is not blocked because of truncation.
-- **Review is not always independent.** With one ready provider the dispatcher reviews its own work (`independentReview: false` is recorded; `safety.autoApply.requireIndependentReview` defaults to `false`). The Harness approves trivial and low-risk tasks without a reviewer.
-- **Validation with nothing to run passes** in the dispatcher pipeline. The Harness quality gate, by contrast, fails when no command is configured.
-- **Harness `pull_request.protected_paths` is not implemented.** The config accepts it; no code reads it.
+- **Large diffs cost more reviewer calls, or stop.** Both reviewers see the whole patch in parts. The Harness part size is about 5-13 KB (the Herdr prompt limit is 16 KiB) and every part counts against `budget.claude.max_calls` (default 3, shared with the architect and specialist), so a diff of a few tens of KB needs a higher limit; otherwise the task is `BUDGET_BLOCKED` with `REVIEW_INCOMPLETE`. The dispatcher uses about 200 KB parts, up to `review.maxDiffParts` (default 5), and reports `FAILED_REVIEW` beyond that. Parts are judged separately, so problems that span parts can be missed. Binary content is named but not reviewed. A local reviewer model may still truncate a part to its own context window.
+- **Review is not always independent, and not always run.** With one ready provider the dispatcher reviews its own work (`independentReview: false` is recorded; `safety.autoApply.requireIndependentReview` defaults to `false`). The Harness skips the reviewer for trivial and low-risk tasks to save calls and records the verdict as `SKIPPED`; the final gate can still pass such a task on its quality checks alone.
+- **A dispatcher run with no check command is not verified.** It is reported as `NOT VERIFIED` with at most `SUCCESS_WITH_WARNING` (exit code 0) and is never auto-applied. Without workspace isolation the unverified change is already in your working tree.
+- **`pull_request.protected_paths` is checked at commit time.** Agents can still edit those files inside their worktree, and a commit an agent makes by itself is only caught by the final check before delivery. Patterns are anchored at the repository root.
 - **Withheld changes are lost.** When the auto-apply gate returns `BLOCKED_BY_POLICY` (the default), the worktree and its branch are removed and no patch file is saved.
 - **Git hooks run after the review check.** The Harness verifies the staged tree right before committing; a `pre-commit` hook that rewrites files can still change what is committed.
 

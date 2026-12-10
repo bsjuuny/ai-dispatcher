@@ -26,8 +26,8 @@ An AI agent saying "done" is not evidence that the change works. Running several
 | Worktree isolation for `fix`/`implement` and the Harness | Tested | |
 | `ask`/`analyze`/`review` run read-only | Tested (flags passed) | Enforcement is done by the underlying CLI |
 | Harness quality gate | Tested | Fails when no command is configured |
-| Dispatcher validation pipeline | Partial | A stage with no command passes, so a run with zero checks can succeed |
-| Review step | Partial | Falls back to self-review with one provider; the Harness skips review for trivial and low-risk tasks; large diffs are truncated |
+| Dispatcher validation pipeline | Tested | A run with zero checks is reported as not verified and is not auto-applied |
+| Review step | Partial | Falls back to self-review with one provider; the Harness skips review for trivial and low-risk tasks and records it as `SKIPPED`; large diffs are reviewed in parts or marked incomplete |
 | Harness: the reviewed content is what gets committed | Tested | Commit is refused if the worktree changed after review |
 | Auto-apply safety gate | Tested | Off by default |
 | Offline mock demo (`pnpm demo`) | Tested | |
@@ -37,7 +37,7 @@ An AI agent saying "done" is not evidence that the change works. Running several
 | llama.cpp, OpenAI-compatible servers | Not verified live | Mocked tests only |
 | GitHub push/PR/CI tracking, Herdr, Jev | Not verified live | Mocked tests only |
 | USB-portable offline kit | Implemented | Assembly is tested; offline use is not verified |
-| Harness `pull_request.protected_paths` | Not implemented | Accepted in config, nothing reads it yet |
+| Harness `pull_request.protected_paths` | Tested | A commit touching a protected path is refused |
 
 ## Architecture
 
@@ -111,9 +111,7 @@ The most important ones; the full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 
 
 ## Roadmap (planned, not implemented)
 
-- Enforce or remove `protected_paths`; report skipped reviews and zero-check validation as warnings.
 - Keep the withheld patch of a blocked run.
-- Fail closed when a diff is too large to review in full.
 - Restrict Harness agent permissions per role.
 - Live end-to-end verification with recorded evidence; Linux CI; dependency updates.
 
@@ -238,7 +236,7 @@ CLI / Dashboard
   -> explicit human merge gate
 ```
 
-The reviewer runs for complex tasks and for high-risk ones; trivial and low-risk tasks are approved without it. When it runs, it is a separate Herdr agent, is shown the staged tree that will be committed (the prompt truncates the diff at 24,000 characters), and receives only the requirement, diff, changed files, and quality evidence—not the Architect conversation. The safety layer rejects force push, protected-branch delivery, unsafe automatic conflict resolution, shell operators in quality commands, oversized Herdr argv prompts, and CI-bypassing merge attempts. `pull_request.protected_paths` is accepted in the config but nothing reads it yet; auto-merge is not executed by V4.
+The reviewer runs for complex tasks and for high-risk ones; for trivial and low-risk tasks it is skipped and recorded as `SKIPPED`, not as an approval. When it runs, it is a separate Herdr agent, is shown the staged tree that will be committed (in several parts when it does not fit one prompt; if that needs more calls than `budget.claude.max_calls` leaves, the task stops with `REVIEW_INCOMPLETE`), and receives only the requirement, diff, changed files, and quality evidence—not the Architect conversation. The safety layer rejects force push, protected-branch delivery, unsafe automatic conflict resolution, shell operators in quality commands, oversized Herdr argv prompts, and CI-bypassing merge attempts. Commits that touch `pull_request.protected_paths` (by default `.github/**`, `infra/**`, `terraform/**`, `database/migrations/**`, `security/**`, `auth/**`, `payment/**`) are refused with `SAFETY_POLICY_VIOLATION`; edit the list, or set it to `[]`, to allow such changes. Auto-merge is not executed by V4.
 
 #### Troubleshooting
 
@@ -507,7 +505,7 @@ For LM Studio, vLLM, LocalAI, text-generation-webui, or another server exposing 
 
 ### Validation and the fix loop
 
-For `fix`/`implement` tasks, after execution: `git diff` (checks for protected-path modifications) → typecheck → lint → build → test, in that order, stopping at the first failure. On failure, the failed stage's output is attached to a follow-up task sent back to the *same* implementer, and validation re-runs — bounded by `validation.maxFixAttempts` (default 2). It never loops unboundedly.
+For `fix`/`implement` tasks, after execution: `git diff` (checks for protected-path modifications) → typecheck → lint → build → test, in that order, stopping at the first failure. On failure, the failed stage's output is attached to a follow-up task sent back to the *same* implementer, and validation re-runs — bounded by `validation.maxFixAttempts` (default 2). It never loops unboundedly. A stage with no command is skipped; if no stage runs at all, the result is reported as not verified (`SUCCESS_WITH_WARNING` at best) and is never auto-applied.
 
 Commands are auto-detected from the project (`package.json` scripts + lockfile → pnpm/yarn/npm; `pom.xml` → Maven; `build.gradle(.kts)` → Gradle; `pyproject.toml` → pytest/ruff) but an explicit `.ai-dispatcher.yml` always wins:
 
@@ -521,6 +519,8 @@ validation:
 ### Review
 
 Once validation passes, the diff goes to an independent reviewer — by default, the provider that *didn't* implement the change. The reviewer is asked to check correctness, requirement compliance, regressions, security, concurrency, null handling, error handling, resource leaks, performance, maintainability, test coverage, unrelated changes, and architecture consistency, and to return a fenced JSON verdict. `request_changes`/`critical` findings trigger another fix→re-validate→re-review cycle, bounded by `review.maxReviewCycles` (default 2).
+
+A large patch is reviewed in parts of about 200 KB, up to `review.maxDiffParts` (default 5); beyond that, or if some changed content cannot be read, the review is incomplete and the run is `FAILED_REVIEW`.
 
 If only one provider is `Ready` (installed + authenticated + reachable), the dispatcher self-reviews rather than blocking — but `independentReview: false` is recorded on the result and in history, never silently presented as an independent check.
 
@@ -619,6 +619,7 @@ validation:
   maxFixAttempts: 2
 review:
   maxReviewCycles: 2
+  maxDiffParts: 5
   preferIndependentReviewer: true
 safety:
   protectedPaths: [.env, secrets/, production.yml]

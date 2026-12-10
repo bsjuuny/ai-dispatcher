@@ -38,6 +38,7 @@ git:
 pull_request:
   auto_create: true
   auto_merge: false
+  # Commits touching these root-anchored patterns are refused. Use [] to allow all.
   protected_paths:
     - .github/**
     - infra/**
