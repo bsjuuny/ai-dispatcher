@@ -165,7 +165,7 @@ export class HarnessGitManager {
 
   private async diffFromBase(task: TaskWorktrees, options: string[], tree: string): Promise<string> {
     const base = (await this.requireSuccess(['merge-base', task.baseRef, 'HEAD'], task.integrationPath)).stdout.trim();
-    return (await this.requireSuccess(['diff', '--no-ext-diff', ...options, base, tree], task.integrationPath, 60_000)).stdout;
+    return (await this.requireSuccess(['diff', '--no-ext-diff', '--no-textconv', ...options, base, tree], task.integrationPath, 60_000)).stdout;
   }
 
   async removeWorktree(path: string, force = false): Promise<void> {

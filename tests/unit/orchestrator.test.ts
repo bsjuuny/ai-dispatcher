@@ -907,6 +907,38 @@ describe('Orchestrator - Local LLM Adapter + Hardening: isolated workspace + aut
     expect(formatTaskResultReport(report).join('\n')).not.toContain('검증 통과');
   });
 
+  it('fails the review, with no further provider calls, when the patch is too large to review in full', async () => {
+    // Generated inside the child process: this much content does not fit in argv.
+    class LargeWritingProvider extends FileWritingFakeProvider {
+      override buildCommand(task: DispatcherTask): ProviderCommandPlan {
+        const script = "require('fs').writeFileSync('generated.txt','a line of text '.repeat(20000))";
+        return { file: process.execPath, args: ['-e', script], cwd: task.workingDirectory, timeoutMs: 5000 };
+      }
+    }
+    const codex = new LargeWritingProvider('codex', ['implementation'], () => successResult('codex'), 'generated.txt', '');
+    const claude = approvingReviewer();
+    const registry = new ProviderRegistry();
+    registry.register(codex);
+    registry.register(claude);
+    const orchestrator = new Orchestrator({
+      providers: registry,
+      usageStore: new InMemoryUsageStore(),
+      auditLogger: new AuditLogger(new InMemoryAuditSink()),
+      config: parseConfig({
+        validation: { commands: { test: [process.execPath, '-e', 'process.exit(0)'] } },
+        review: { maxDiffParts: 1 },
+        safety: { autoApply: { enabled: true } },
+      }),
+    });
+
+    const outcome = await orchestrator.runTask(buildTask({ command: 'implement', workingDirectory: repo }));
+    expect(outcome.verdict).toBe('FAILED_REVIEW');
+    expect(outcome.review).toMatchObject({ incomplete: true });
+    expect(codex.callCount).toBe(1);
+    expect(claude.callCount).toBe(0);
+    await expect(access(join(repo, 'generated.txt'))).rejects.toThrow();
+  });
+
   it('rejects a second code-changing task on the same repository while one is already running, with a retryable REPOSITORY_LOCKED error', async () => {
     const codex = new FileWritingFakeProvider('codex', ['implementation'], () => successResult('codex'), 'generated.txt', 'x');
     const claude = approvingReviewer();

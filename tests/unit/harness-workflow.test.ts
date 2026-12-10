@@ -247,6 +247,29 @@ describe('HarnessWorkflow protected paths', () => {
   });
 });
 
+describe('HarnessWorkflow large diffs', () => {
+  it('blocks as incomplete, committing nothing, when the diff exceeds the remaining reviewer calls', async () => {
+    let reviews = 0;
+    const { workflow, worktrees, state } = reviewedWorkflow({
+      run: async (request) => {
+        if (request.kind === 'codex') writeFileSync(join(request.workingDirectory, 'big.txt'), 'a line of generated content\n'.repeat(4_000));
+        else reviews += 1;
+        return agentResult(request, '{"verdict":"APPROVE","issues":[]}');
+      },
+    });
+
+    const result = await workflow.start('Add a feature');
+    expect(result).toMatchObject({ status: 'BUDGET_BLOCKED', errorCode: 'REVIEW_INCOMPLETE' });
+    expect(result.metadata['review']).toMatchObject({ verdict: 'INCOMPLETE' });
+    expect(result.metadata['failureDetail']).toContain('budget.claude.max_calls');
+    expect(result.metadata['delivery']).toBeUndefined();
+    expect(reviews).toBe(0);
+    // The subtask merge holds the file; no delivery commit was added on top of it.
+    expect(git(join(worktrees, result.id, 'integration'), ['log', '-1', '--format=%P']).split(' ')).toHaveLength(2);
+    state.close();
+  });
+});
+
 function agentResult(request: HarnessAgentRequest, output: string): HarnessAgentResult {
   return { name: request.name, state: 'done', output, workspaceId: 'workspace', paneId: 'pane' };
 }

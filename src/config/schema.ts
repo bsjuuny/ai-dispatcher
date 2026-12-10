@@ -73,6 +73,8 @@ const ValidationSchema = z.object({
 const ReviewSchema = z.object({
   enabled: z.boolean().default(true),
   maxReviewCycles: z.number().int().min(0).default(2),
+  /** Reviewer calls allowed per review for a large patch (about 200 KB each). */
+  maxDiffParts: z.number().int().min(1).default(5),
   preferIndependentReviewer: z.boolean().default(true),
 });
 

@@ -551,6 +551,7 @@ export class Orchestrator {
         independentReview,
         diff: validation.gitDiff ?? { changedFiles: [], addedFiles: [], deletedFiles: [], protectedPathsTouched: [] },
         cycle,
+        maxParts: this.deps.config.review.maxDiffParts,
         dispatchReview: async (promptText) => {
           const reviewTask: DispatcherTask = { ...task, specification: { ...task.specification, rawDescription: promptText } };
           const budget = this.executionBudget(task);
@@ -570,6 +571,11 @@ export class Orchestrator {
       });
 
       if (!hasBlockingFindings(review)) break;
+      if (review.incomplete) {
+        // Nothing for the implementer to fix, so no further paid calls.
+        await audit.record(task.id, 'review.failed', { reason: 'incomplete' });
+        break;
+      }
       if (cycle > this.deps.config.review.maxReviewCycles) {
         await audit.record(task.id, 'review.failed', { reason: 'max cycles exceeded' });
         break;

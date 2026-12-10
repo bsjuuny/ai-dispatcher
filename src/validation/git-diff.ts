@@ -1,11 +1,13 @@
 import { runProcess } from '../process/process-runner.js';
 import type { GitDiffSummary } from '../models/validation.js';
 import { DispatcherError } from '../models/error.js';
-import { open } from 'node:fs/promises';
+import { lstat, open, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const MAX_REVIEW_PATCH_BYTES = 200_000;
-const MAX_UNTRACKED_PREVIEW_BYTES = 40_000;
+/** Upper bound on what is collected at all. Reviewers receive it in parts. */
+const MAX_PATCH_BYTES = 5_000_000;
+/** The dispatcher's own state, which appears in the tree when isolation is off. */
+const OWN_STATE = /^\.dispatcher\/(history\.sqlite|runs\/)/;
 
 /**
  * Diffs the working tree against HEAD (uncommitted changes made by a provider
@@ -15,7 +17,7 @@ const MAX_UNTRACKED_PREVIEW_BYTES = 40_000;
 export async function computeGitDiff(cwd: string, protectedPaths: string[] = []): Promise<GitDiffSummary> {
   const diffOutcome = await runProcess({
     file: 'git',
-    args: ['diff', '--name-status', 'HEAD'],
+    args: ['diff', '--name-status', '-z', 'HEAD'],
     cwd,
     timeoutMs: 15_000,
   });
@@ -29,7 +31,7 @@ export async function computeGitDiff(cwd: string, protectedPaths: string[] = [])
 
   const statusOutcome = await runProcess({
     file: 'git',
-    args: ['status', '--porcelain'],
+    args: ['status', '--porcelain', '-z', '--untracked-files=all'],
     cwd,
     timeoutMs: 15_000,
   });
@@ -43,24 +45,26 @@ export async function computeGitDiff(cwd: string, protectedPaths: string[] = [])
 
   const changedFiles: string[] = [];
   const deletedFiles: string[] = [];
-  let addedFiles: string[] = [];
+  const addedFiles: string[] = [];
 
-  for (const line of diffOutcome.stdout.split('\n').filter(Boolean)) {
-    const [status, ...pathParts] = line.split('\t');
-    const path = pathParts.join('\t');
-    if (!path) continue;
+  const entries = diffOutcome.stdout.split('\0').filter(Boolean);
+  for (let index = 0; index < entries.length;) {
+    const status = entries[index++]!;
+    // Renames and copies list two paths; both matter to the protected-path check.
+    const paths = entries.slice(index, (index += /^[RC]/.test(status) ? 2 : 1));
+    changedFiles.push(...paths);
+    if (status === 'D') deletedFiles.push(...paths);
+  }
+
+  const statusEntries = statusOutcome.stdout.split('\0').filter(Boolean);
+  for (let index = 0; index < statusEntries.length; index += 1) {
+    const entry = statusEntries[index]!;
+    if (/^[RC]/.test(entry)) index += 1; // the original path follows as its own field
+    const path = entry.slice(3);
+    if (!entry.startsWith('??') || OWN_STATE.test(path)) continue;
+    addedFiles.push(path);
     changedFiles.push(path);
-    if (status === 'D') deletedFiles.push(path);
   }
-
-  for (const line of statusOutcome.stdout.split('\n').filter(Boolean)) {
-    if (line.startsWith('??')) {
-      const path = line.slice(3).trim();
-      addedFiles.push(path);
-      changedFiles.push(path);
-    }
-  }
-  addedFiles = [...new Set(addedFiles)];
 
   const allTouched = [...new Set(changedFiles)];
   const protectedPathsTouched = allTouched.filter((file) =>
@@ -69,7 +73,7 @@ export async function computeGitDiff(cwd: string, protectedPaths: string[] = [])
 
   const patchOutcome = await runProcess({
     file: 'git',
-    args: ['diff', '--no-ext-diff', '--unified=3', 'HEAD'],
+    args: ['diff', '--no-ext-diff', '--no-textconv', '--unified=3', 'HEAD'],
     cwd,
     timeoutMs: 30_000,
   });
@@ -81,10 +85,18 @@ export async function computeGitDiff(cwd: string, protectedPaths: string[] = [])
     });
   }
 
-  const untrackedPreviews = await Promise.all(addedFiles.map((file) => previewUntrackedFile(cwd, file)));
-  const fullPatch = [patchOutcome.stdout, ...untrackedPreviews].filter(Boolean).join('\n');
-  const patchTruncated = Buffer.byteLength(fullPatch) > MAX_REVIEW_PATCH_BYTES;
-  const patchText = truncateUtf8(fullPatch, MAX_REVIEW_PATCH_BYTES);
+  const sections = [patchOutcome.stdout];
+  let patchBytes = Buffer.byteLength(patchOutcome.stdout);
+  let patchTruncated = patchBytes > MAX_PATCH_BYTES;
+  for (const file of addedFiles) {
+    if (patchTruncated) break;
+    const section = await readUntrackedFile(cwd, file, MAX_PATCH_BYTES - patchBytes);
+    sections.push(section.text);
+    patchBytes += Buffer.byteLength(section.text);
+    patchTruncated = !section.complete || patchBytes > MAX_PATCH_BYTES;
+  }
+  // `patchTruncated` means some changed content is absent, which blocks the review.
+  const patchText = sections.filter(Boolean).join('\n');
 
   return {
     changedFiles: allTouched,
@@ -96,25 +108,24 @@ export async function computeGitDiff(cwd: string, protectedPaths: string[] = [])
   };
 }
 
-async function previewUntrackedFile(cwd: string, relativePath: string): Promise<string> {
+async function readUntrackedFile(cwd: string, relativePath: string, maxBytes: number): Promise<{ text: string; complete: boolean }> {
+  const header = `diff --git a/${relativePath} b/${relativePath}\nnew file (untracked)`;
   try {
-    const handle = await open(join(cwd, relativePath), 'r');
+    const path = join(cwd, relativePath);
+    const info = await lstat(path);
+    // A link is reported as its target; following it could read outside the repository.
+    if (info.isSymbolicLink()) return { text: `${header}\nsymbolic link to ${await readlink(path)}`, complete: true };
+    if (info.size > maxBytes) return { text: `${header}\n[untracked file too large to include]`, complete: false };
+    const handle = await open(path, 'r');
     try {
-      const buffer = Buffer.alloc(MAX_UNTRACKED_PREVIEW_BYTES);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      const content = buffer.subarray(0, bytesRead).toString('utf8');
-      const suffix = bytesRead === buffer.length ? '\n[untracked file preview truncated]' : '';
-      return `diff --git a/${relativePath} b/${relativePath}\nnew file (untracked)\n--- /dev/null\n+++ b/${relativePath}\n${content}${suffix}`;
+      const content = await handle.readFile();
+      if (content.includes(0)) return { text: `${header}\nBinary files /dev/null and b/${relativePath} differ`, complete: true };
+      const added = content.toString('utf8').replace(/\n$/, '').split('\n').map((line) => `+${line}`).join('\n');
+      return { text: `${header}\n--- /dev/null\n+++ b/${relativePath}\n${added}`, complete: true };
     } finally {
       await handle.close();
     }
   } catch {
-    return `diff --git a/${relativePath} b/${relativePath}\n[untracked file could not be read]`;
+    return { text: `${header}\n[untracked file could not be read]`, complete: false };
   }
-}
-
-function truncateUtf8(text: string, maxBytes: number): string {
-  const buffer = Buffer.from(text);
-  if (buffer.length <= maxBytes) return text;
-  return `${buffer.subarray(0, maxBytes).toString('utf8')}\n[patch truncated]`;
 }

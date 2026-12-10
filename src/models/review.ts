@@ -21,6 +21,10 @@ export interface ReviewResult {
   findings: ReviewFinding[];
   cycle: number;
   durationMs: number;
+  /** Number of parts the patch was reviewed in. */
+  parts?: number;
+  /** Not all changed content could be shown to the reviewer; never a pass. */
+  incomplete?: boolean;
 }
 
 export interface ConflictRecord {

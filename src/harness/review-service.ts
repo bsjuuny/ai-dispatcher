@@ -3,6 +3,14 @@ import { scrubSecrets } from '../logging/redaction.js';
 import { DispatcherError } from '../models/error.js';
 import type { AgentRuntime } from './agent-runtime.js';
 import type { QualityGateResult } from './quality-gate.js';
+import { binaryFilesIn, splitPatch } from '../review/diff-parts.js';
+
+// Herdr passes the prompt through argv and rejects anything over 16 KiB.
+const MAX_PROMPT_BYTES = 15_000;
+const MAX_REQUIREMENT_BYTES = 5_000;
+const MAX_FILE_LIST_BYTES = 1_500;
+/** Shared by all failing stages, so check output cannot crowd out the diff. */
+const MAX_QUALITY_OUTPUT_BYTES = 1_500;
 
 const ReviewSchema = z.object({
   verdict: z.enum(['APPROVE', 'REVISE']),
@@ -14,7 +22,14 @@ const ReviewSchema = z.object({
   })).default([]),
 });
 
-export type ClaudeReview = z.infer<typeof ReviewSchema>;
+export interface ReviewCoverage {
+  parts: number;
+  /** Changed files whose content is not in any part. */
+  unreviewedBinaryFiles: string[];
+  requirementTruncated: boolean;
+}
+
+export type ClaudeReview = z.infer<typeof ReviewSchema> & { coverage?: ReviewCoverage };
 
 /** Routing did not ask for a reviewer. Deliberately not an APPROVE: nobody reviewed the change. */
 export interface SkippedReview {
@@ -28,6 +43,11 @@ export type HarnessReview = ClaudeReview | SkippedReview;
 export class ClaudeReviewerService {
   constructor(private readonly runtime: AgentRuntime) {}
 
+  /**
+   * Reviews the whole diff, in several calls when it does not fit one prompt. If
+   * it needs more calls than `maxCalls`, nothing is sent and REVIEW_INCOMPLETE is
+   * thrown: a verdict on part of a change is not a review of the change.
+   */
   async review(input: {
     requirement: string;
     diff: string;
@@ -35,24 +55,87 @@ export class ClaudeReviewerService {
     quality: QualityGateResult;
     workingDirectory: string;
     timeoutMs: number;
+    maxCalls?: number;
   }): Promise<ClaudeReview> {
-    const result = await this.runtime.run({
-      name: 'claude-reviewer',
-      kind: 'claude',
-      workingDirectory: input.workingDirectory,
-      timeoutMs: input.timeoutMs,
-      prompt: [
-        'You are the independent Claude Reviewer. Do not modify files.',
-        'Return only JSON: {"verdict":"APPROVE|REVISE","issues":[{"severity":"low|medium|high|critical","category":"requirement|correctness|regression|security|concurrency|error-handling|maintainability|complexity|tests|unrelated","message":string,"file"?:string}]}',
-        'Review requirement coverage, correctness, regression risk, security, concurrency, error handling, maintainability, unnecessary complexity, missing tests, and unrelated changes.',
-        `Requirement: ${scrubSecrets(input.requirement).slice(0, 8_000)}`,
-        `Changed files: ${JSON.stringify(input.changedFiles.slice(0, 200))}`,
-        `Quality: ${JSON.stringify(input.quality)}`,
-        `Diff: ${scrubSecrets(input.diff).slice(0, 24_000)}`,
-      ].join('\n'),
-    });
-    return parseReview(result.output);
+    const requirement = scrubSecrets(input.requirement);
+    const clippedRequirement = clip(requirement, MAX_REQUIREMENT_BYTES);
+    const failing = input.quality.stages.filter((stage) => stage.outputExcerpt !== undefined).length;
+    const excerptBytes = Math.floor(MAX_QUALITY_OUTPUT_BYTES / Math.max(failing, 1));
+    const quality = {
+      passed: input.quality.passed,
+      stages: input.quality.stages.map((stage) => ({
+        stage: stage.stage,
+        status: stage.status,
+        output: stage.outputExcerpt === undefined ? undefined : clip(stage.outputExcerpt, excerptBytes),
+      })),
+    };
+    const head = [
+      'You are the independent Claude Reviewer. Do not modify files.',
+      'Return only JSON: {"verdict":"APPROVE|REVISE","issues":[{"severity":"low|medium|high|critical","category":"requirement|correctness|regression|security|concurrency|error-handling|maintainability|complexity|tests|unrelated","message":string,"file"?:string}]}',
+      'Review requirement coverage, correctness, regression risk, security, concurrency, error handling, maintainability, unnecessary complexity, missing tests, and unrelated changes.',
+      `Requirement: ${clippedRequirement}${clippedRequirement === requirement ? '' : ' [requirement truncated]'}`,
+      `Changed files (${input.changedFiles.length}): ${fileList(input.changedFiles)}`,
+      `Quality: ${JSON.stringify(quality)}`,
+    ].join('\n');
+
+    const diff = scrubSecrets(input.diff);
+    // 300 bytes are reserved for the part notice and labels.
+    const parts = splitPatch(diff, MAX_PROMPT_BYTES - Buffer.byteLength(head) - 300);
+    if (parts.length > 1 && input.maxCalls !== undefined && parts.length > input.maxCalls) {
+      throw new DispatcherError({
+        code: 'REVIEW_INCOMPLETE',
+        message: `Review incomplete: the diff needs ${parts.length} reviewer calls but only ${Math.max(input.maxCalls, 0)} Claude calls remain (budget.claude.max_calls). Nothing was reviewed or committed.`,
+        retryable: false,
+      });
+    }
+
+    let verdict: ClaudeReview['verdict'] = 'APPROVE';
+    const issues: ClaudeReview['issues'] = [];
+    for (const [index, part] of parts.entries()) {
+      const notice = parts.length > 1
+        ? `This is part ${index + 1} of ${parts.length} of one diff. Do not report code as missing only because it is in another part.\n`
+        : '';
+      const result = await this.runtime.run({
+        name: 'claude-reviewer',
+        // A separate session per extra part keeps one answer from being read as another's.
+        runtimeKey: index === 0 ? undefined : `claude-reviewer-part-${index + 1}`,
+        kind: 'claude',
+        workingDirectory: input.workingDirectory,
+        timeoutMs: input.timeoutMs,
+        prompt: `${head}\n${notice}Diff: ${part}`,
+      });
+      const review = parseReview(result.output);
+      if (review.verdict === 'REVISE') verdict = 'REVISE';
+      issues.push(...review.issues);
+    }
+    return {
+      verdict,
+      issues,
+      coverage: {
+        parts: parts.length,
+        unreviewedBinaryFiles: binaryFilesIn(diff),
+        requirementTruncated: clippedRequirement !== requirement,
+      },
+    };
   }
+}
+
+function clip(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text) <= maxBytes) return text;
+  // A character cut in half decodes to U+FFFD; drop it.
+  return Buffer.from(text).subarray(0, maxBytes).toString('utf8').replace(/\uFFFD+$/, '');
+}
+
+function fileList(files: string[]): string {
+  let shown = 0;
+  let bytes = 2;
+  while (shown < files.length) {
+    bytes += Buffer.byteLength(JSON.stringify(files[shown])) + 1;
+    if (bytes > MAX_FILE_LIST_BYTES) break;
+    shown += 1;
+  }
+  const rest = files.length - shown;
+  return `${JSON.stringify(files.slice(0, shown))}${rest > 0 ? ` (+${rest} more; every file appears in the diff)` : ''}`;
 }
 
 export function parseReview(output: string): ClaudeReview {

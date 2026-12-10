@@ -16,8 +16,9 @@ export interface GitDiffSummary {
   addedFiles: string[];
   deletedFiles: string[];
   protectedPathsTouched: string[];
-  /** Bounded patch supplied to reviewers that cannot inspect the filesystem. */
+  /** Patch supplied to reviewers that cannot inspect the filesystem. */
   patchText?: string;
+  /** Some changed content is missing from `patchText`, so it cannot be fully reviewed. */
   patchTruncated?: boolean;
 }
 

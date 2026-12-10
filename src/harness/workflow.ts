@@ -13,7 +13,7 @@ import type { JevRouter, JevRouteDecision } from './jev-router.js';
 import { parseArchitectPlan, type ArchitectPlan } from './plan.js';
 import type { DagTaskSnapshot } from './dag-scheduler.js';
 import type { DeterministicQualityGate, QualityGateResult } from './quality-gate.js';
-import { ClaudeReviewerService, type HarnessReview } from './review-service.js';
+import { ClaudeReviewerService, type HarnessReview, type ReviewCoverage } from './review-service.js';
 import { ClaudeSpecialistService } from './specialist-service.js';
 import type { HarnessTaskManager } from './task-manager.js';
 import type { TelemetryManager } from './telemetry.js';
@@ -340,6 +340,14 @@ export class HarnessWorkflow {
       }
       if (code === 'AGENT_BLOCKED') return tasks.block(taskId, code);
       if (code === 'BUDGET_EXCEEDED') return tasks.block(taskId, code, true);
+      if (code === 'REVIEW_INCOMPLETE') {
+        const reason = (cause as Error).message;
+        const review = { verdict: 'INCOMPLETE', issues: [], reason };
+        artifacts.writeJson(taskId, 'review', review);
+        tasks.recordMetadata(taskId, { review, failureDetail: reason });
+        this.deps.log.append(taskId, 'review.incomplete', { reason });
+        return tasks.block(taskId, code, true);
+      }
       if (code === 'CI_CHECK_PENDING' && tasks.get(taskId).phase === 'CI_WAIT') return tasks.wait(taskId, code);
       // Safety refusals name the offending files; keep that so the user can act on it.
       if (code === 'SAFETY_POLICY_VIOLATION') {
@@ -386,7 +394,15 @@ export class HarnessWorkflow {
     tasks.enterPhase(taskId, 'CLAUDE_REVIEW');
     const review: HarnessReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: route.needReviewer }, async () =>
       route.needReviewer
-        ? new ClaudeReviewerService(runtime).review({ requirement, diff, changedFiles, quality, workingDirectory: taskWorktree.integrationPath, timeoutMs: minutes(config.timeouts.claude_minutes) })
+        ? new ClaudeReviewerService(runtime).review({
+            requirement,
+            diff,
+            changedFiles,
+            quality,
+            workingDirectory: taskWorktree.integrationPath,
+            timeoutMs: minutes(config.timeouts.claude_minutes),
+            maxCalls: config.budget.claude.max_calls - this.deps.telemetry.summary(taskId).claudeCalls,
+          })
         : {
             verdict: 'SKIPPED',
             issues: [],
@@ -560,8 +576,14 @@ function workflowCompletion(task: HarnessTaskRecord): {
 }
 
 function reviewSummary(review: unknown): string {
-  const verdict = review && typeof review === 'object' ? (review as { verdict?: unknown }).verdict : undefined;
-  if (verdict === 'APPROVE') return 'Claude Reviewer approved the committed content.';
+  const value = review && typeof review === 'object' ? (review as { verdict?: unknown; coverage?: ReviewCoverage }) : undefined;
+  const verdict = value?.verdict;
+  if (verdict === 'APPROVE') {
+    const parts = value?.coverage && value.coverage.parts > 1 ? ` in ${value.coverage.parts} parts` : '';
+    const binary = value?.coverage?.unreviewedBinaryFiles ?? [];
+    const unseen = binary.length > 0 ? ` Binary content was NOT reviewed: ${binary.join(', ')}` : '';
+    return `Claude Reviewer approved the committed content${parts}.${unseen}`;
+  }
   if (verdict === 'SKIPPED') return 'SKIPPED: routing did not require a reviewer. No AI reviewer has seen this change.';
   return 'No recorded review.';
 }
