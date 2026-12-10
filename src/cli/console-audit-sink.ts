@@ -78,6 +78,8 @@ export class ConsoleAuditSink implements AuditSink {
         return 'Requesting review...';
       case 'review.completed':
         return `Review: ${String(data['verdict'])}`;
+      case 'review.skipped':
+        return `Review: SKIPPED (${String(data['reason'])})`;
       case 'review.failed':
         return `Review: ${String(data['reason'] ?? 'failed')}`;
       case 'repository.lock.blocked':

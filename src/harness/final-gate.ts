@@ -1,6 +1,6 @@
 import type { JevDecisionClient, JevQuestion } from './jev-client.js';
 import type { QualityGateResult } from './quality-gate.js';
-import type { ClaudeReview } from './review-service.js';
+import type { HarnessReview } from './review-service.js';
 
 export type FinalGateDecision = 'PASS' | 'RETRY_CODEX' | 'ESCALATE_CLAUDE' | 'STOP';
 
@@ -16,7 +16,7 @@ export class JevFinalGate {
 
   async decide(input: {
     quality: QualityGateResult;
-    review: ClaudeReview;
+    review: HarnessReview;
     retry: number;
     maxRetry: number;
   }): Promise<FinalGateResult> {
@@ -38,15 +38,18 @@ export class JevFinalGate {
       const answer = result.answers['decision'];
       const selected = answer?.choice as FinalGateDecision | undefined;
       if (!selected || !['PASS', 'RETRY_CODEX', 'ESCALATE_CLAUDE', 'STOP'].includes(selected)) return required;
-      if (selected === 'PASS' && input.review.verdict !== 'APPROVE') return required;
-      return { decision: selected, source: 'jev', reason: 'Jev evaluated verified quality and independent review evidence.', confidence: answer?.confidence };
+      if (selected === 'PASS' && input.review.verdict === 'REVISE') return required;
+      const reason = input.review.verdict === 'SKIPPED'
+        ? 'Jev evaluated verified quality evidence; independent review was skipped.'
+        : 'Jev evaluated verified quality and independent review evidence.';
+      return { decision: selected, source: 'jev', reason, confidence: answer?.confidence };
     } catch {
       return required;
     }
   }
 }
 
-function deterministicDecision(input: { quality: QualityGateResult; review: ClaudeReview; retry: number; maxRetry: number }): FinalGateResult {
+function deterministicDecision(input: { quality: QualityGateResult; review: HarnessReview; retry: number; maxRetry: number }): FinalGateResult {
   if (input.retry >= input.maxRetry && (!input.quality.passed || input.review.verdict === 'REVISE')) {
     return { decision: 'STOP', source: 'deterministic-precondition', reason: 'Maximum retries reached.' };
   }
@@ -66,7 +69,10 @@ function deterministicDecision(input: { quality: QualityGateResult; review: Clau
       reason: architectural ? 'Reviewer found architecture, requirement, or security issues.' : 'Reviewer found implementation issues.',
     };
   }
-  return { decision: 'PASS', source: 'deterministic-fallback', reason: 'Quality passed and reviewer approved.' };
+  const reason = input.review.verdict === 'SKIPPED'
+    ? 'Quality passed; independent review was skipped, so no reviewer approved this change.'
+    : 'Quality passed and reviewer approved.';
+  return { decision: 'PASS', source: 'deterministic-fallback', reason };
 }
 
 function finalQuestions(): Record<string, JevQuestion> {

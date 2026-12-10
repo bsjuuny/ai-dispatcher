@@ -73,6 +73,7 @@ export async function runDispatchCommand(
               }
             : undefined,
           review: outcome.review ? { verdict: outcome.review.verdict, findings: outcome.review.findings } : undefined,
+          reviewSkippedReason: outcome.reviewSkippedReason,
           resultReport,
         },
         null,
@@ -128,6 +129,7 @@ function printHumanReadable(outcome: TaskOutcome, dryRun: boolean, resultReport:
       lines.push(`  [${finding.severity}] ${finding.category}: ${finding.message}`);
     }
   }
+  if (outcome.reviewSkippedReason) lines.push(`Review: SKIPPED (${outcome.reviewSkippedReason})`);
   lines.push(`Final verdict: ${outcome.verdict}`);
   const response = outcome.attempts
     .slice()

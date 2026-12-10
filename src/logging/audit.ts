@@ -30,6 +30,7 @@ export type AuditEventType =
   | 'review.started'
   | 'review.completed'
   | 'review.failed'
+  | 'review.skipped'
   | 'task.completed'
   | 'task.report.created'
   | 'task.failed'

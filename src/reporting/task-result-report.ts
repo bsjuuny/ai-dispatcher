@@ -48,6 +48,7 @@ export interface TaskResultReport {
       independent: boolean;
       findingCount: number;
     };
+    reviewSkippedReason?: string;
   };
 }
 
@@ -131,6 +132,7 @@ export function buildTaskResultReport(
             findingCount: outcome.review.findings.length,
           }
         : undefined,
+      reviewSkippedReason: outcome.reviewSkippedReason,
     },
   };
 }
@@ -150,7 +152,11 @@ export function formatTaskResultReport(report: TaskResultReport): string[] {
         ? '검증 안 됨(실행할 검사 없음)'
         : `검증 실패(${report.how.validation.failedStage ?? '단계 미상'})`
     : '검증 없음';
-  const review = report.how.review ? `검토 ${report.how.review.verdict}` : '검토 없음';
+  const review = report.how.review
+    ? `검토 ${report.how.review.verdict}`
+    : report.how.reviewSkippedReason
+      ? `검토 생략(${report.how.reviewSkippedReason})`
+      : '검토 없음';
   const attempts = report.how.attempts.length > 0
     ? report.how.attempts.map((attempt) => `${attempt.provider}:${attempt.status}`).join(' -> ')
     : report.how.dryRun

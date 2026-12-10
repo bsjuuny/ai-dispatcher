@@ -181,8 +181,13 @@ function print(value: unknown, json: boolean): void {
     }
     return;
   }
-  const task = value as { id: string; status: string; phase: string; retry: number; maxRetry: number };
-  process.stdout.write(`${task.id} ${task.status} ${task.phase} retry=${task.retry}/${task.maxRetry}\n`);
+  const task = value as { id: string; status: string; phase: string; retry: number; maxRetry: number; metadata?: Record<string, unknown> };
+  process.stdout.write(`${task.id} ${task.status} ${task.phase} retry=${task.retry}/${task.maxRetry}${reviewSuffix(task.metadata)}\n`);
+}
+
+function reviewSuffix(metadata: Record<string, unknown> | undefined): string {
+  const review = metadata?.['review'] as { verdict?: unknown } | undefined;
+  return typeof review?.verdict === 'string' ? ` review=${review.verdict}` : '';
 }
 
 function printInspection(

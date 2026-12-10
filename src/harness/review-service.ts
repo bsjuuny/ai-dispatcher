@@ -16,6 +16,15 @@ const ReviewSchema = z.object({
 
 export type ClaudeReview = z.infer<typeof ReviewSchema>;
 
+/** Routing did not ask for a reviewer. Deliberately not an APPROVE: nobody reviewed the change. */
+export interface SkippedReview {
+  verdict: 'SKIPPED';
+  issues: ClaudeReview['issues'];
+  reason: string;
+}
+
+export type HarnessReview = ClaudeReview | SkippedReview;
+
 export class ClaudeReviewerService {
   constructor(private readonly runtime: AgentRuntime) {}
 

@@ -87,3 +87,22 @@ describe('JevFinalGate', () => {
     expect(result.decision).toBe('STOP');
   });
 });
+
+describe('JevFinalGate with a skipped review', () => {
+  const skipped = { verdict: 'SKIPPED' as const, issues: [], reason: 'not routed' };
+
+  it('passes on quality alone but says that no reviewer approved', async () => {
+    const result = await new JevFinalGate(client(false)).decide({ quality: quality(true), review: skipped, retry: 0, maxRetry: 2 });
+    expect(result.decision).toBe('PASS');
+    expect(result.reason).toContain('skipped');
+    expect(result.reason).not.toContain('reviewer approved.');
+  });
+
+  it('keeps the same wording when Jev decides', async () => {
+    const jev = client(true, 'PASS');
+    const result = await new JevFinalGate(jev).decide({ quality: quality(true), review: skipped, retry: 0, maxRetry: 2 });
+    expect(result).toMatchObject({ decision: 'PASS', source: 'jev' });
+    expect(result.reason).toContain('skipped');
+    expect(jev.decide).toHaveBeenCalledWith(expect.objectContaining({ reviewer_verdict: 'SKIPPED' }), expect.anything());
+  });
+});

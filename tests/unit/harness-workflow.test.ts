@@ -158,6 +158,9 @@ describe('HarnessWorkflow', () => {
     expect(git(join(worktrees, result.id, 'integration'), ['branch', '--show-current'])).toBe(`ai/${result.id}/integration`);
     expect(git(join(worktrees, result.id, 'integration'), ['show', 'HEAD:feature.txt'])).toBe('implemented');
     expect(result.metadata['subtaskRetryCount']).toBe(1);
+    // A trivial task has no reviewer; that must be recorded as skipped, not approved.
+    expect(result.metadata['review']).toMatchObject({ verdict: 'SKIPPED', reason: expect.stringContaining('trivial') });
+    expect(result.metadata['finalGate']).toMatchObject({ decision: 'PASS', reason: expect.stringContaining('skipped') });
     expect(telemetry.summary(result.id)).toMatchObject({ codexCalls: 2, jevCalls: 2 });
     expect(readFileSync(join(repo, '.ai-harness', 'artifacts', result.id, 'plan.json'), 'utf8')).not.toContain('Fix typo');
     expect(JSON.stringify(result.metadata)).not.toContain('Fix typo');

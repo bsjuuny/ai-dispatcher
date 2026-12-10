@@ -68,6 +68,8 @@ export interface TaskOutcome {
   attempts: Array<{ executionId: string; provider: ProviderId; result: TaskResult }>;
   validation?: ValidationResult;
   review?: ReviewResult;
+  /** Set when a code change finished without any review; the verdict does not imply one. */
+  reviewSkippedReason?: string;
   verdict: FinalVerdict;
   /** What happened to code changes, separately from whether the task succeeded. */
   changeDisposition?: ChangeDisposition;
@@ -525,8 +527,10 @@ export class Orchestrator {
       task.status = transition(task.status, 'reviewing', { taskId: task.id });
       task.status = transition(task.status, 'completed', { taskId: task.id });
       const verdict: FinalVerdict = validationState === 'not_run' ? 'SUCCESS_WITH_WARNING' : 'SUCCESS';
+      const reviewSkippedReason = 'review.enabled is false';
+      await audit.record(task.id, 'review.skipped', { reason: reviewSkippedReason });
       await audit.record(task.id, 'task.completed', { verdict });
-      return { task, routing, attempts, validation, verdict };
+      return { task, routing, attempts, validation, verdict, reviewSkippedReason };
     }
 
     task.status = transition(task.status, 'reviewing', { taskId: task.id });

@@ -13,7 +13,7 @@ import type { JevRouter, JevRouteDecision } from './jev-router.js';
 import { parseArchitectPlan, type ArchitectPlan } from './plan.js';
 import type { DagTaskSnapshot } from './dag-scheduler.js';
 import type { DeterministicQualityGate, QualityGateResult } from './quality-gate.js';
-import { ClaudeReviewerService, type ClaudeReview } from './review-service.js';
+import { ClaudeReviewerService, type HarnessReview } from './review-service.js';
 import { ClaudeSpecialistService } from './specialist-service.js';
 import type { HarnessTaskManager } from './task-manager.js';
 import type { TelemetryManager } from './telemetry.js';
@@ -42,7 +42,7 @@ export interface HarnessWorkflowDependencies {
 interface VerificationOutcome {
   decision: string;
   quality: QualityGateResult;
-  review: ClaudeReview;
+  review: HarnessReview;
   /** Git tree id of the exact content that was reviewed. */
   reviewedTree: string;
 }
@@ -115,7 +115,7 @@ export class HarnessWorkflow {
               branch: delivery.branch,
               baseBranch: delivery.baseBranch,
               title: task.title,
-              body: `## Harness Task\n${taskId}\n\nResumed from a persisted delivery checkpoint.`,
+              body: `## Harness Task\n${taskId}\n\nResumed from a persisted delivery checkpoint.\n\n## Review\n- ${reviewSummary(task.metadata['review'])}`,
             });
           }
         });
@@ -323,7 +323,7 @@ export class HarnessWorkflow {
           branch: taskWorktree.integrationBranch,
           baseBranch: taskWorktree.baseRef,
           title: titleFromRequirement(requirement),
-          body: pullRequestBody(taskId, plan, outcome.quality),
+          body: pullRequestBody(taskId, plan, outcome.quality, outcome.review),
         }));
       tasks.recordMetadata(taskId, {
         pullRequest,
@@ -384,10 +384,15 @@ export class HarnessWorkflow {
       };
     });
     tasks.enterPhase(taskId, 'CLAUDE_REVIEW');
-    const review: ClaudeReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: route.needReviewer }, async () =>
+    const review: HarnessReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: route.needReviewer }, async () =>
       route.needReviewer
         ? new ClaudeReviewerService(runtime).review({ requirement, diff, changedFiles, quality, workingDirectory: taskWorktree.integrationPath, timeoutMs: minutes(config.timeouts.claude_minutes) })
-        : { verdict: 'APPROVE', issues: [] });
+        : {
+            verdict: 'SKIPPED',
+            issues: [],
+            reason: `Routing did not require a reviewer (complexity=${route.complexity}, risk=${route.risk}).`,
+          });
+    if (review.verdict === 'SKIPPED') this.deps.log.append(taskId, 'review.skipped', { complexity: route.complexity, risk: route.risk });
     artifacts.writeJson(taskId, 'review', review);
     tasks.recordMetadata(taskId, { review, changedFiles });
     tasks.enterPhase(taskId, 'JEV_FINAL_GATE');
@@ -447,7 +452,7 @@ export class HarnessWorkflow {
   private async claudeRemediation(
     requirement: string,
     taskWorktree: TaskWorktrees,
-    outcome: { quality: QualityGateResult; review: ClaudeReview },
+    outcome: { quality: QualityGateResult; review: HarnessReview },
     runtime: AgentRuntime,
   ): Promise<string> {
     const result = await runtime.run({
@@ -554,12 +559,20 @@ function workflowCompletion(task: HarnessTaskRecord): {
   };
 }
 
-function pullRequestBody(taskId: string, plan: ArchitectPlan, quality: QualityGateResult): string {
+function reviewSummary(review: unknown): string {
+  const verdict = review && typeof review === 'object' ? (review as { verdict?: unknown }).verdict : undefined;
+  if (verdict === 'APPROVE') return 'Claude Reviewer approved the committed content.';
+  if (verdict === 'SKIPPED') return 'SKIPPED: routing did not require a reviewer. No AI reviewer has seen this change.';
+  return 'No recorded review.';
+}
+
+function pullRequestBody(taskId: string, plan: ArchitectPlan, quality: QualityGateResult, review: HarnessReview): string {
   const passed = quality.stages.filter((stage) => stage.status === 'PASS').map((stage) => `- [x] ${stage.stage}`).join('\n');
   return [
     '## Summary', plan.summary, '', '## Changes',
     ...plan.tasks.map((task) => `- ${task.title}`), '', '## Verification', passed || '- No configured checks passed',
-    '', '## AI Agents', '- Claude Architect (when routed)', '- Claude Reviewer (when routed)', '- Codex Workers',
+    '', '## Review', `- ${reviewSummary(review)}`,
+    '', '## AI Agents', '- Claude Architect (when routed)', '- Codex Workers',
     '', '## Harness Task', taskId,
   ].join('\n');
 }

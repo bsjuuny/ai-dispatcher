@@ -894,6 +894,11 @@ describe('Orchestrator - Local LLM Adapter + Hardening: isolated workspace + aut
 
     const outcome = await orchestrator.runTask(buildTask({ command: 'implement', workingDirectory: repo }));
     expect(outcome.verdict).toBe(verdict);
+    if ('review' in config) {
+      expect(outcome.reviewSkippedReason).toBe('review.enabled is false');
+      expect(sink.events.map((event) => event.type)).toContain('review.skipped');
+      expect(formatTaskResultReport(buildTaskResultReport(outcome)).join('\n')).toContain('검토 생략');
+    }
     expect(validationStatus(outcome.validation!)).toBe('not_run');
     expect(sink.events.map((event) => event.type)).toContain('validation.not_run');
     expect(sink.events.map((event) => event.type)).not.toContain('validation.passed');
