@@ -2,15 +2,134 @@
 
 English | [한국어](README.ko.md)
 
-An AI Development Control Plane: a CLI that routes coding tasks between Claude Code, Codex, and local models (Ollama, llama.cpp, or OpenAI-compatible servers), verifies the result with real build/test/lint, and has the *other* AI independently review the change before declaring success.
+A command-line "control plane" for AI coding agents. It routes a task to Claude Code, Codex, or a local model (Ollama, llama.cpp, OpenAI-compatible), works in isolated git worktrees, and lets real command exit codes and a review step decide what may be committed.
 
-This is not a wrapper that just runs `claude` or `codex` for you. It classifies the task, scores both providers against real health/usage/capability data, dispatches with retry/fallback/circuit-breaking, runs your actual validation pipeline (with a bounded automatic fix loop on failure), routes the diff to an independent reviewer, and records everything to a structured audit log and a local SQLite history — so "the AI said it worked" and "the system verified it worked" are never the same claim.
+**Maturity:** a personal, pre-release project. The control flow is covered by automated tests with fake agents; end-to-end runs with the real AI CLIs, GitHub PR delivery, Herdr and Jev have not been re-verified for the current code. There are no releases or published packages.
 
-## AI Development Harness V4
+## Purpose and problem
+
+An AI agent saying "done" is not evidence that the change works. Running several agents adds more ways to get this wrong: edits land in your working tree, tests get skipped to make a run pass, a reviewer approves code it never saw. This project puts a deterministic layer around the agents:
+
+- quality is decided by the exit codes of your own commands, never by model output;
+- code-changing work happens in git worktrees, not in your checkout;
+- a reviewer's rejection or malformed answer blocks the result;
+- what happened is recorded locally (audit events and history in SQLite).
+
+## Features and status
+
+"Tested" means covered by `pnpm test` with fake agents and, where relevant, real git repositories.
+
+| Feature | Status | Notes |
+|---|---|---|
+| Task classification and score-based provider routing | Tested | |
+| Retry, fallback, circuit breaker | Tested | Breaker state is per process |
+| Worktree isolation for `fix`/`implement` and the Harness | Tested | |
+| `ask`/`analyze`/`review` run read-only | Tested (flags passed) | Enforcement is done by the underlying CLI |
+| Harness quality gate | Tested | Fails when no command is configured |
+| Dispatcher validation pipeline | Partial | A stage with no command passes, so a run with zero checks can succeed |
+| Review step | Partial | Falls back to self-review with one provider; the Harness skips review for trivial and low-risk tasks; large diffs are truncated |
+| Harness: the reviewed content is what gets committed | Tested | Commit is refused if the worktree changed after review |
+| Auto-apply safety gate | Tested | Off by default |
+| Offline mock demo (`pnpm demo`) | Tested | |
+| Local dashboard | Tested (unit) | Loopback only, reads are unauthenticated |
+| Claude Code / Codex invocation | Not verified live | Command building and output parsing are tested |
+| Ollama | Partly verified | Detection and model listing; generation tests are opt-in |
+| llama.cpp, OpenAI-compatible servers | Not verified live | Mocked tests only |
+| GitHub push/PR/CI tracking, Herdr, Jev | Not verified live | Mocked tests only |
+| USB-portable offline kit | Implemented | Assembly is tested; offline use is not verified |
+| Harness `pull_request.protected_paths` | Not implemented | Accepted in config, nothing reads it yet |
+
+## Architecture
+
+```text
+ai-dispatcher (single task)
+  classify -> score providers -> run CLI/local model (worktree for fix/implement)
+           -> validate (fix loop) -> review -> auto-apply gate
+
+harness (multi-step)
+  route -> architect -> parallel implementers (one worktree each)
+        -> quality gate -> reviewer -> final gate -> commit
+        -> push / PR / required CI checks -> human merge
+```
+
+Design decisions are recorded in [docs/architecture.md](docs/architecture.md).
+
+## Install
+
+Requirements:
+
+- Node.js 22 or newer (CI runs Node 22; `node:sqlite` needs 22.13 or newer without a flag)
+- pnpm (CI uses 11.22.0) and Git
+- Optional, Windows only: Visual Studio C++ Build Tools. They compile `@vscode/windows-process-tree`, a fallback for terminating process trees. Without them install and build still succeed and only `taskkill` is used.
+
+```bash
+pnpm install
+pnpm build
+```
+
+Real runs additionally need an authenticated `claude` and/or `codex` CLI, or a local model server. The Harness also needs Herdr, and `gh` for PR delivery.
+
+## Demo (no keys, no AI CLI, no network)
+
+```bash
+pnpm demo
+```
+
+[`examples/mock-demo.ts`](examples/mock-demo.ts) runs the real Harness workflow in a temporary repository with scripted agents: a change that never passes the quality gate is blocked with nothing committed; a second one is repaired, rejected by the reviewer, retried, approved and committed on a task branch. It shows control flow, not model quality.
+
+## Tests
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm build        # before test: one security test scans dist/
+pnpm test
+```
+
+Some contract tests are skipped unless the corresponding CLI or local model is available. **Note:** with `claude`/`codex` on `PATH`, the contract tests run their `--version` and login-status commands.
+
+## Supported environments
+
+| OS | Status |
+|---|---|
+| Windows | CI and local development |
+| macOS | CI |
+| Linux | No CI; not verified |
+
+## Limitations
+
+The most important ones; the full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the trust model in [SECURITY.md](SECURITY.md).
+
+- Not a sandbox: quality commands run AI-written code with your user rights and environment variables.
+- Configuration inside the target repository chooses what gets executed. Do not run this on repositories you do not trust.
+- The Harness starts agents with your CLI's own permission defaults; "do not modify files" for its architect and reviewer is only an instruction.
+- With auto-apply off (the default), a successful `fix`/`implement` is reported as `BLOCKED_BY_POLICY` and the worktree is deleted, so the generated change is not kept.
+
+## License
+
+Not decided yet (currently `UNLICENSED`). No permission to use, modify or redistribute is granted until a license file is added.
+
+## Roadmap (planned, not implemented)
+
+- Enforce or remove `protected_paths`; report skipped reviews and zero-check validation as warnings.
+- Keep the withheld patch of a blocked run.
+- Fail closed when a diff is too large to review in full.
+- Restrict Harness agent permissions per role.
+- Live end-to-end verification with recorded evidence; Linux CI; dependency updates.
+
+## Contributing
+
+There is no contributor process yet and no external contributions so far. Issues describing bugs or unclear behaviour are welcome. Please do not include secrets, prompts or private code. Changes should pass the commands under [Tests](#tests) without skipping or weakening tests.
+
+---
+
+# Reference
+
+### AI Development Harness V4
 
 V4 adds the `harness` command and the **AI Development Control Center**. Responsibility is deliberately separated: Jev decides routing, Claude plans and reviews, Codex implements, Herdr runs agent sessions, Git worktrees isolate changes, command exit codes decide quality, and the Harness persists and resumes workflow state.
 
-### Requirements and installation
+#### Requirements and installation
 
 - Node.js 22 or newer, Git, and this repository's pnpm dependencies.
 - [Herdr](https://herdr.dev/docs/cli-reference/) 0.8.x, with a named `ai-harness` session running.
@@ -31,7 +150,7 @@ harness doctor --project .
 
 Credentials and tokens are never placed in `harness.config.yaml`; provider CLIs and environment variables own authentication.
 
-### Quick start
+#### Quick start
 
 Create `harness.config.yaml` (see [`harness.config.example.yaml`](harness.config.example.yaml)), then run:
 
@@ -46,7 +165,7 @@ harness logs TASK-001 --project .
 
 The quality gate runs configured `lint`, `typecheck`, `test`, `integration`, `build`, and `security` commands with `shell:false`. If no quality command is configured it fails closed; individual unconfigured stages are reported as `SKIPPED`. An AI response can never turn a non-zero exit code into PASS. Bounded retries pass failure evidence back to Codex, while requirement/security/architecture findings are escalated to Claude before another Codex attempt.
 
-### Harness CLI
+#### Harness CLI
 
 ```text
 harness run "task" [--project .] [--context-file context.md | --context-stdin]
@@ -65,7 +184,7 @@ harness doctor [--project .] [--json]
 harness dashboard [--project .] [--port 4321]
 ```
 
-### ContextClip and other web context
+#### ContextClip and other web context
 
 Keep copied web content separate from the task with `--context-file` or
 `--context-stdin`. The Harness places it in a bounded, untrusted-reference
@@ -93,7 +212,7 @@ State and structured artifacts live under `.ai-harness/`. Raw task requests are 
 
 `harness resume` resumes both implementation and delivery checkpoints. The original requirement is stored only as an AES-256-GCM envelope protected by a project-local ignored key at `.ai-harness/resume.key`; neither the raw request nor the key is returned by the dashboard or written to task logs/artifacts. Persisted routing, architect plans, successful DAG nodes, registered worktrees, and live Herdr agents are reused, while failed or unfinished nodes are run again. Delivery resume completes only the missing commit/push/PR/CI steps and re-reads required GitHub checks. If the local key or checkpoint is missing or corrupt, resume fails closed with `RESUME_CONTEXT_MISSING`.
 
-### Dashboard
+#### Dashboard
 
 ```bash
 harness dashboard --project . --port 4321
@@ -103,7 +222,7 @@ Open `http://127.0.0.1:4321`. The dependency-free TypeScript/Node dashboard reus
 
 Before each subtask commit and again before the final integration commit, the Harness rejects test deletion (including rename-based deletion), newly introduced test skip/todo constructs, and changes outside a non-empty DAG file ownership list. Subtask quality failures enter a bounded same-worktree Codex repair loop. Per-task workflow lock files and expiring SQLite agent leases recover safely after process crashes instead of leaving permanent budget reservations. An explicit abort remains terminal even if an in-flight operation reports a later failure or wait state.
 
-### Harness architecture and workflow
+#### Harness architecture and workflow
 
 ```text
 CLI / Dashboard
@@ -113,15 +232,15 @@ CLI / Dashboard
   -> dependency-aware Codex worker pool
   -> isolated subtask worktrees -> integration worktree
   -> deterministic quality commands
-  -> independent Claude Reviewer
+  -> independent Claude Reviewer (when routed)
   -> Jev final gate
   -> guarded commit/push/PR -> required CI checks
   -> explicit human merge gate
 ```
 
-The Claude reviewer is a separate Herdr agent and receives only the requirement, diff, changed files, and quality evidence—not the Architect conversation. The safety layer rejects force push, protected-branch delivery, unsafe automatic conflict resolution, shell operators in quality commands, oversized Herdr argv prompts, and CI-bypassing merge attempts. Sensitive paths such as `.github/**`, `infra/**`, migrations, security, auth, and payment are marked protected for future auto-merge policy; auto-merge is off by default and is not executed by V4.
+The reviewer runs for complex tasks and for high-risk ones; trivial and low-risk tasks are approved without it. When it runs, it is a separate Herdr agent, is shown the staged tree that will be committed (the prompt truncates the diff at 24,000 characters), and receives only the requirement, diff, changed files, and quality evidence—not the Architect conversation. The safety layer rejects force push, protected-branch delivery, unsafe automatic conflict resolution, shell operators in quality commands, oversized Herdr argv prompts, and CI-bypassing merge attempts. `pull_request.protected_paths` is accepted in the config but nothing reads it yet; auto-merge is not executed by V4.
 
-### Troubleshooting
+#### Troubleshooting
 
 - `HERDR_NOT_INSTALLED` / session errors: install Herdr and keep `herdr --session ai-harness` running.
 - Claude or Codex missing: install and authenticate the corresponding CLI, then rerun `harness doctor`.
@@ -131,7 +250,7 @@ The Claude reviewer is a separate Herdr agent and receives only the requirement,
 - GitHub authentication/PR failure: run `gh auth status`, fix the credential or remote, then use the bounded retry/resume flow.
 - `BUDGET_BLOCKED` or `ACTION REQUIRED`: inspect Task Detail. The Harness never auto-approves a blocked agent or destructive request.
 
-## Architecture
+### Source layout
 
 ```
 src/
@@ -154,16 +273,11 @@ src/
 
 **The core architectural invariant**: `core/`, `routing/`, `task/classifier.ts`, `validation/`, `review/` never import `ClaudeProvider`/`CodexProvider` by name and never branch on a provider id string. Everything provider-specific is reached only through the `AIProvider` interface via `ProviderRegistry`. Only `providers/index.ts` (the composition root) and tests import both concrete classes. `tests/unit/orchestrator.test.ts` proves this by successfully routing to and executing against a fake provider whose id (`"totally-unknown-provider"`) the orchestrator has never seen before.
 
-## Install
+### Command setup
 
-```bash
-pnpm install
-pnpm build
-```
+See [Install](#install) for requirements. Real runs require the [`claude`](https://claude.com/product/claude-code) and/or [`codex`](https://github.com/openai/codex) CLIs to be installed and authenticated separately — see below.
 
-Requires Node.js 22+. Requires the [`claude`](https://claude.com/product/claude-code) and/or [`codex`](https://github.com/openai/codex) CLIs to be installed and authenticated separately — see below.
-
-### Running the CLI
+#### Running the CLI
 
 `pnpm build` produces `dist/cli.js` — it is **not** automatically put on your PATH as a bare `ai-dispatcher` command. Pick one:
 
@@ -189,7 +303,7 @@ Two things this can hit on a machine where pnpm's global linking has never been 
 
 The rest of this README uses `ai-dispatcher <command>` as shorthand for whichever of the two you're using — substitute `node dist/cli.js` if you haven't linked it globally. To undo the global install: `pnpm remove -g ai-dispatcher` (pnpm 12+) or `pnpm unlink --global` from this project's directory (older pnpm).
 
-## Provider authentication
+### Provider authentication
 
 **The dispatcher is not a credential manager.** It never reads, stores, or touches an API key, OAuth token, or session cookie. It only shells out to the official CLIs' own health/status commands (`claude auth status`, `codex login status`) to check whether *you* are already logged in.
 
@@ -200,12 +314,12 @@ codex login
 
 If a provider isn't authenticated, `ai-dispatcher doctor` tells you exactly that and stops — it never attempts to automate a login flow.
 
-## CLI commands
+### CLI commands
 
 ```bash
-ai-dispatcher ask <task-spec>          # analysis / Q&A, no validation or review
-ai-dispatcher analyze <task-spec>
-ai-dispatcher review <task-spec>
+ai-dispatcher ask <task-spec>          # analysis / Q&A: read-only, no validation or review
+ai-dispatcher analyze <task-spec>      # read-only
+ai-dispatcher review <task-spec>       # read-only
 ai-dispatcher fix <task-spec>          # code-changing: runs validation + fix loop + review
 ai-dispatcher implement <task-spec>    # code-changing: same as above
 
@@ -241,11 +355,11 @@ Every dispatch command accepts:
 | `--cwd <path>` | Working directory (default: current directory) |
 | `--timeout <ms>` | Execution timeout |
 | `--provider <id>` | Force `claude`, `codex`, or `local-<profile>` instead of routing |
-| `--dry-run` | Print the routing decision and built command, execute nothing |
+| `--dry-run` | Print the routing decision, execute nothing (still needs a ready provider) |
 | `--json` | Machine-readable output |
 | `--debug` | Raise the application log to debug level (NDJSON to stdout) |
 
-### Writing a Task Specification
+#### Writing a Task Specification
 
 A task description is not a one-line prompt — it can be a full incident report. All of these work:
 
@@ -283,11 +397,11 @@ The raw text is **always preserved verbatim** alongside whatever the classifier 
 
 Large attachments (stack traces, build logs) are never sent whole. `project/log-windowing.ts` finds error-keyword/stack-trace/failed-test anchor lines, expands a context window around each, merges nearby windows, dedupes repeated blocks, and falls back to head+tail windowing when nothing is found — see `docs/architecture.md`.
 
-### Shell safety
+#### Shell safety
 
 Every piece of user-controlled text — the task description, file paths, log content — is sent to providers via `stdin`, never concatenated into a shell command string. `process/process-runner.ts` is the *only* file allowed to spawn a process (enforced by an ESLint rule and by `tests/security/dist-static-scan.test.ts`, which greps the built output for unsafe patterns), and it calls `execa` with `shell: false` explicit. See `tests/security/shell-injection.test.ts` for the full payload matrix this is tested against, including a >100KB payload proving there's no reliance on OS argv-length limits.
 
-## Routing
+### Routing
 
 Provider selection is a weighted score, not role-fixed:
 
@@ -304,7 +418,7 @@ routing:
 
 `ai-dispatcher explain <taskId>` prints the exact score breakdown that produced a decision — every component, every provider, in the same format you'd see in the routing log.
 
-## Local LLM Provider (Ollama / llama.cpp / OpenAI-compatible)
+### Local LLM Provider (Ollama / llama.cpp / OpenAI-compatible)
 
 Local models plug into the exact same `AIProvider`/`ProviderRegistry` system Claude and Codex use — routing, retry/fallback, audit logging, and history need no special-casing. Each configured profile is registered as a provider with id `local-<name>` and is routable like any other, including via `--provider local-<name>`.
 
@@ -328,7 +442,7 @@ local:
 
 `llama.cpp` support (`providers/local/llamacpp-runtime.ts`) is **unverified** — `llama-server`/`llama-cli` were not installed on the machine this was implemented on, so the adapter is written from llama.cpp's published server API (`GET /health`, `GET /v1/models`, `POST /completion`) with no real integration test, only mocked unit tests. `local.runtimes.llamacpp.enabled` defaults to `false` for exactly this reason — enable it only after confirming it actually works against your own build.
 
-### CPU-first offline model packs
+#### CPU-first offline model packs
 
 CPU is the baseline, not a fallback after GPU detection. `ai-dispatcher preflight` builds a best-effort hardware profile, assigns `CPU_LITE`, `CPU_STANDARD`, `CPU_PLUS`, `GPU_STANDARD`, or `AI_WORKSTATION`, and selects runtime artifacts in Metal → CUDA → Vulkan → CPU order. Apple Silicon is detected as integrated Metal hardware with unified memory. An ISA-specific binary is selected only when its ISA is positively detected; otherwise only a generic CPU binary is safe. This avoids illegal-instruction failures on unknown machines.
 
@@ -354,13 +468,13 @@ local:
 
 GPU/NPU discovery is optional. An audited installer can supply GPU hints through `AI_DISPATCHER_GPU_VENDOR`, `AI_DISPATCHER_GPU_MODEL`, `AI_DISPATCHER_GPU_MEMORY_BYTES`, and `AI_DISPATCHER_GPU_BACKENDS`; CPU execution remains valid when they are absent.
 
-### USB-portable kit
+#### USB-portable kit
 
 After building, run `ai-dispatcher portable assemble <folder>`. The default target follows a supported host, or can be selected explicitly with `--target windows-x64` or `--target macos-arm64`. Copy that single generated folder to the external drive. It contains the built app with JavaScript dependencies bundled into `dist`, portable configuration, target-specific launch scripts, and reviewed offline assets already present in the source checkout. It never downloads assets and never copies a host executable into a different target.
 
 The Windows target uses `runtime/node/node.exe`, MinGit, `.cmd` launchers, and a reviewed Windows llama.cpp runtime. The Apple Silicon target uses `runtime/node/bin/node`, relocatable Git, POSIX launchers, and a macOS arm64 Metal llama.cpp distribution. Prepare Mac assets under `runtime/macos-arm64/` and Mac-native templates under `templates/macos-arm64/` before assembly. If assets are filled or changed after assembly, run `bin/ai-dispatcher portable seal .` from the kit root before `bin/preflight`; the latter must report `READY`. `start-local` consumes that same preflight launch plan instead of maintaining separate model thresholds. See [the macOS portable guide](docs/PORTABLE-KIT-GUIDE.macos.ko.md). The launcher keeps the external bundle as the asset root while the target project remains the workspace and owner of `.dispatcher/` history.
 
-### Closed-network deployment
+#### Closed-network deployment
 
 For an air-gapped or firewall-denied environment, disable both cloud providers and register only loopback local profiles:
 
@@ -391,7 +505,7 @@ With this configuration, cloud providers are not registered and cannot be restor
 
 For LM Studio, vLLM, LocalAI, text-generation-webui, or another server exposing the OpenAI API, enable `local.runtimes.openai-compatible` and set a profile's `runtime: openai-compatible`. A proprietary local protocol needs only a `LocalRuntimeAdapter` implementing detect/list/generate; the autonomous coding loop is shared and requires no backend-specific rewrite.
 
-## Validation and the fix loop
+### Validation and the fix loop
 
 For `fix`/`implement` tasks, after execution: `git diff` (checks for protected-path modifications) → typecheck → lint → build → test, in that order, stopping at the first failure. On failure, the failed stage's output is attached to a follow-up task sent back to the *same* implementer, and validation re-runs — bounded by `validation.maxFixAttempts` (default 2). It never loops unboundedly.
 
@@ -404,7 +518,7 @@ validation:
   maxFixAttempts: 2
 ```
 
-## Review
+### Review
 
 Once validation passes, the diff goes to an independent reviewer — by default, the provider that *didn't* implement the change. The reviewer is asked to check correctness, requirement compliance, regressions, security, concurrency, null handling, error handling, resource leaks, performance, maintainability, test coverage, unrelated changes, and architecture consistency, and to return a fenced JSON verdict. `request_changes`/`critical` findings trigger another fix→re-validate→re-review cycle, bounded by `review.maxReviewCycles` (default 2).
 
@@ -412,7 +526,7 @@ If only one provider is `Ready` (installed + authenticated + reachable), the dis
 
 Disagreement between what a reviewer says and what validation shows is resolved by evidence, not majority vote (there's only ever one active reviewer per cycle anyway): `review/conflict-resolver.ts` checks the latest `ValidationResult` before deciding whether a persisting finding gets accepted as a warning or escalated to the user.
 
-## Autonomous operation: workspace isolation + the Auto-Apply Safety Gate
+### Autonomous operation: workspace isolation + the Auto-Apply Safety Gate
 
 By default (`safety.workspaceIsolation.enabled: true`), a code-changing task (`fix`/`implement`) never executes directly against your working tree. Instead, the orchestrator:
 
@@ -438,7 +552,7 @@ safety:
     maxRiskLevel: MEDIUM    # CRITICAL is never auto-appliable, no override exists
 ```
 
-**Read this before you rely on it**: `safety.autoApply.enabled` defaults to **`false`**. That means, out of the box, a `fix`/`implement` task that fully succeeds — validation passes, review approves — now reports **`BLOCKED_BY_POLICY`** instead of `SUCCESS`, and *nothing lands in your repository*, a real behavior change from a config that previously had no `safety.autoApply` key at all to react to. This is intentional: the whole point of this capability is safe-by-default autonomous operation, and a system that silently starts auto-committing AI changes the moment you upgrade would be the opposite of that. Set `safety.autoApply.enabled: true` once you've reviewed the risk/blast-radius thresholds above and decided they match your threat model; `ai-dispatcher fix "..." --dry-run` and a first few `BLOCKED_BY_POLICY` runs (check `ai-dispatcher explain <taskId>` / `ai-dispatcher inspect <taskId>`) are the way to see exactly what *would* have been applied before turning it on for real.
+**Read this before you rely on it**: `safety.autoApply.enabled` defaults to **`false`**. That means, out of the box, a `fix`/`implement` task that fully succeeds — validation passes, review approves — now reports **`BLOCKED_BY_POLICY`** instead of `SUCCESS`, and *nothing lands in your repository*, a real behavior change from a config that previously had no `safety.autoApply` key at all to react to. This is intentional: the whole point of this capability is safe-by-default autonomous operation, and a system that silently starts auto-committing AI changes the moment you upgrade would be the opposite of that. Set `safety.autoApply.enabled: true` once you've reviewed the risk/blast-radius thresholds above and decided they match your threat model; `ai-dispatcher inspect <taskId>` shows the gate's reasons for a blocked run. The withheld patch itself is not saved (see [KNOWN_ISSUES.md](KNOWN_ISSUES.md)).
 
 Set `requireIndependentReview: true` when auto-apply must never rely on the implementing model reviewing its own work. A single ready provider may still complete a self-review for diagnostics, but the gate records `independentReview: false`, returns `BLOCKED_BY_POLICY`, and leaves the real working tree unchanged. Portable kits enable this stricter policy by default; configure a genuinely separate ready reviewer before expecting unattended apply.
 
@@ -446,7 +560,7 @@ Set `requireIndependentReview: true` when auto-apply must never rely on the impl
 
 **The AI never sees your uncommitted local changes while isolation is on.** `git worktree add` checks out the pinned base revision — a commit — not your working tree's current (possibly dirty) state. If you have uncommitted edits when you run `fix`/`implement`, the AI works from the last commit, unaware of what you were in the middle of changing. This can't corrupt anything — `STALE_PATCH` still blocks the apply if the AI's patch and your uncommitted edit land on the *same* file — but the AI's understanding of "what the code currently looks like" can be stale relative to your actual working tree, which may produce a fix that doesn't account for work you hadn't committed yet. Commit or stash first if that matters for the task at hand.
 
-## Audit and history
+### Audit and history
 
 Every task gets a `taskId`; every execution attempt (including retries and fallbacks) gets its own `executionId`, all linked to the same task. Structured audit events (`task.created`, `provider.selected`, `retry.started`, `validation.failed`, `review.completed`, ...) are appended (never rewritten) to a local SQLite database at `.dispatcher/history.sqlite` in the project you ran `ai-dispatcher` against.
 
@@ -456,7 +570,7 @@ Every task gets a `taskId`; every execution attempt (including retries and fallb
 
 The 5W1H result report (above) is not saved as a separate file — it lives only in the terminal output at the time, and as the `task.report.created` audit event. `ai-dispatcher inspect <taskId>` reads that event back and reprints the same report, so you don't need to scroll back through old terminal output or query `.dispatcher/history.sqlite` directly to see it again.
 
-### Failure artifacts
+#### Failure artifacts
 
 When an execution attempt fails, times out, or errors out of the process/parsing layer entirely, the full detail is written to `.dispatcher/runs/<executionId>/` in the project directory:
 
@@ -470,15 +584,15 @@ When an execution attempt fails, times out, or errors out of the process/parsing
 
 This is what makes a failure re-diagnosable without re-running anything: `ai-dispatcher inspect <taskId>` tells you *that* an execution failed, the artifact directory tells you *why*, byte-for-byte, without needing `diagnostics.logPrompts: true`. The task prompt itself (`stdinContent`) is deliberately never written here, matching the audit log's default policy. Controlled by `diagnostics.saveFailureArtifacts` (default `true`); a failed `TaskResult.rawOutputPath` points at the directory when one was written. A successful execution never writes anything here.
 
-### What lives under `.dispatcher/`
+#### What lives under `.dispatcher/`
 
 Running `ai-dispatcher` against a project creates a `.dispatcher/` directory inside it: `history.sqlite` (above), `runs/<executionId>/` (failure artifacts, above), and `project/memory.json` (see [Project memory](#project-memory) below). None of this is meant to be committed — add `.dispatcher/` to that project's `.gitignore` (this repository's own `.gitignore` already does this for the dispatcher's own self-tests and dogfooding runs, but a *project you point the dispatcher at* needs its own entry).
 
-### Project memory
+#### Project memory
 
 `project/memory.ts` stores short decision/summary snippets (never full source) in `.dispatcher/project/memory.json`, ranked by recency + keyword overlap against the current task (no embeddings — see Known Limitations) and surfaced to providers via the context builder. **In v1.0, nothing in the dispatch pipeline calls `remember()` yet** — the read path (`relevantTo()`) is wired into every task's context, but nothing automatically writes a memory entry after a task completes. The class is usable programmatically (see its tests), but out of the box the memory file stays empty unless something external populates it. This is an honest gap, not a hidden one — closing it means deciding *what* about a completed task is worth remembering, which wasn't settled during v1.0 implementation.
 
-## Config
+### Config
 
 `.ai-dispatcher.yml` (or `.ai-dispatcher.yaml` — `.yml` wins if both exist) in the project root, all fields optional (see `src/config/schema.ts` for the full shape and defaults):
 
@@ -526,7 +640,7 @@ local:
   allowAutoDownload: false
 ```
 
-### Autonomous planning and adaptive execution
+#### Autonomous planning and adaptive execution
 
 The CLI does not require operators to choose a provider or timeout for normal use. Before routing, it measures the repository (bounded file/source/test/package counts), infers whether the request is targeted, module-wide, or repository-wide, and creates a structured supervisor plan. A repository-wide `fix` request is classified as `repository-remediation`/`complex` and receives the complex execution budget automatically.
 
@@ -534,30 +648,11 @@ The CLI does not require operators to choose a provider or timeout for normal us
 
 If an attempt reaches a timeout after changing the isolated worktree, the retry prompt explicitly inspects and continues the existing diff instead of replaying the original task from scratch. The plan, budget, activity, and checkpoint event are persisted in the audit trail.
 
-**Security-relevant defaults, explained, not just declared**: `execution.approval: never` means Codex is run with `-a never` (never prompts for approval) because nothing is present to answer a prompt in non-interactive automation — `on-failure` is deprecated by Codex itself, and `untrusted`/`on-request` would hang waiting for input that will never come. `execution.sandbox: workspace-write` (not `danger-full-access`) is the narrowest mode that still lets an implementer edit files. Both are deliberately chosen, not silently defaulted — override them in config if your threat model needs something stricter (e.g. `read-only` for a pure-analysis deployment). `safety.autoApply.enabled: false` and `safety.workspaceIsolation.enabled: true` are equally deliberate — see [Autonomous operation](#autonomous-operation-workspace-isolation--the-auto-apply-safety-gate) above for exactly what that combination means for a `fix`/`implement` task's default behavior.
+**Security-relevant defaults, explained, not just declared**: `execution.approval: never` means Codex is run with `-a never` (never prompts for approval) because nothing is present to answer a prompt in non-interactive automation — `on-failure` is deprecated by Codex itself, and `untrusted`/`on-request` would hang waiting for input that will never come. `execution.sandbox: workspace-write` (not `danger-full-access`) is the narrowest mode that still lets an implementer edit files. It applies to `fix`/`implement` only; `ask`, `analyze` and `review` always run `read-only`. Both are deliberately chosen, not silently defaulted — override them in config if your threat model needs something stricter (e.g. `read-only` for a pure-analysis deployment). `safety.autoApply.enabled: false` and `safety.workspaceIsolation.enabled: true` are equally deliberate — see [Autonomous operation](#autonomous-operation-workspace-isolation--the-auto-apply-safety-gate) above for exactly what that combination means for a `fix`/`implement` task's default behavior.
 
-## Development
+### Development
 
 ```bash
-pnpm lint
-pnpm typecheck
-pnpm test
-pnpm test:coverage
-pnpm build
+pnpm test:coverage     # no threshold gate, by design
 node dist/cli.js doctor
 ```
-
-## Known Limitations
-
-- **Circuit breaker state is per-process, in-memory only.** Each CLI invocation is short-lived, so a circuit opened in one invocation is not visible to the next. Cross-invocation persistence (e.g. via the SQLite history) is out of scope for v1.0.
-- **Project memory has no embeddings/vector search, and nothing writes to it yet.** Relevance ranking is recency + keyword overlap only, and the read path is fully wired into every task's context — but no automatic `remember()` call exists in the dispatch pipeline in v1.0, so the memory file stays empty unless populated externally. See [Project memory](#project-memory) above.
-- **The application log (`logging/logger.ts`, pino) is minimally wired.** `--debug` correctly raises its level and `cli/commands/dispatch.ts` emits two lifecycle events (task built, orchestrator outcome), but most of the pipeline (routing, validation, review, retry/fallback) does not yet log through it — the audit trail (SQLite) and failure artifacts are the actually-complete structured records right now, not this log.
-- **Codex's success-path JSONL event shape is not fully verified against live output.** During implementation, the configured OpenAI/ChatGPT account hit its usage limit before a successful `codex exec --json` run could be captured (see `docs/fixtures/raw-probes/codex-stderr.log`). The error-path events (`thread.started`, `turn.started`, `error`, `turn.failed`) *were* verified live and are strictly validated; the final response text is instead read from Codex's `--output-last-message` file (a separate, independently-documented flag) rather than parsed from a guessed success-path JSONL shape, so this doesn't block correct operation — but the zod schema for other success-path event types is intentionally loose (passthrough) pending a real captured sample.
-- **CLI command-layer files (`cli/commands/*.ts`, `cli/bootstrap.ts`) have no automated test coverage**, though every command was manually verified end-to-end against the real installed CLIs during implementation (`doctor`, `providers`, `--dry-run` routing, a real `ask` dispatch, `history`, `usage` were all run and their output inspected). Formal vitest coverage for this thin wiring layer was deprioritized under time constraints in favor of the core engine (routing, validation, review, security). See the final implementation report for exact coverage numbers per module.
-- **`node:sqlite` is Node's "Experimental" API tier** (not yet stable). All access is isolated behind `history/db.ts` + `history/repository.ts`, so swapping to `better-sqlite3` later (e.g. if a target environment has no admin rights and no prebuilt binary available, mirroring the exact constraint this implementation hit) is a two-file change.
-- **No coverage threshold gate in CI/`pnpm test:coverage`.** This is deliberate: a hard-failing threshold creates an incentive to weaken assertions or skip tests to hit a number, which is explicitly the wrong tradeoff here. Real per-module percentages are reported instead.
-- **`ProviderHealth.reachable` is not an independent network probe.** `doctor`'s output has separate `installed`/`authenticated`/`reachable`/`ready` fields (so a restricted-network deployment can in principle distinguish "CLI present, never logged in" from "logged in, but currently unreachable"), but in the current health-check implementations `reachable` is simply derived from `authenticated` (`true` if authenticated, `null` otherwise) rather than from a real independent connectivity check — no unnecessary external ping is made, but the field doesn't yet carry more signal than `authenticated` does.
-- **`llama.cpp` support is unverified.** No `llama-server`/`llama-cli` binary was available on the machine this was implemented on; `providers/local/llamacpp-runtime.ts` is written from the published server API and covered only by mocked unit tests, never a real integration run. `local.runtimes.llamacpp.enabled` defaults to `false` for this exact reason. Ollama, by contrast, was live-verified throughout (real `/api/tags`, `/api/version`, `/api/generate` calls against an actually-running instance, including `tests/contract/ollama-health.test.ts`, which is never skipped when Ollama is reachable).
-- **The repository lock and circuit breaker share the same limitation: per-process, in-memory only.** A second, separately-invoked `ai-dispatcher` process is not coordinated with — only concurrent code-changing tasks *within one process* are protected against racing on the same repository. Not a concern for typical one-shot CLI usage; would matter for a long-running server wrapping this library.
-- **Local autonomous coding quality depends on the model.** The dispatcher supplies safe tools and structured output constraints, but a small model can still choose an incomplete edit. Every result therefore goes through the same real validation, bounded correction loop, review, risk classification, and isolated Auto-Apply gate as cloud-provider work. `AI_DISPATCHER_LIVE_LOCAL_CODING=1 pnpm vitest run tests/contract/local-autonomous-coding-live.test.ts` runs the CPU-heavy live contract that edits a temporary file with `qwen3:4b`; larger repository work should use a capable coding model and conservative limits.
-- **The Local LLM Adapter + Hardening increment covers a deliberately scoped first batch, not the full ~90-mechanism spec it was requested against.** Explicitly deferred, not silently dropped: Model Governance/Qualification (`local qualify`), a Policy Engine with precedence rules, Data Egress Gateway/Classification, Offline Mode, Restricted Tool Mode, Environment Sanitization, Test-Integrity/anti-gaming checks, Dependency Change Policy, DB Migration Analyzer, Task Resource Budgets, Crash Recovery/Rollback beyond the worktree-discard already in place, Audit Integrity hash-chaining, Trust Key Rotation, signed offline bundles, deep hardware/GPU detection, and several more (see the increment's own planning notes). Everything shipped in this batch — Local LLM Provider, workspace isolation, repository lock, base-revision + content-hash TOCTOU guards, risk classification, and the Auto-Apply Safety Gate — is real and tested end-to-end against a real git repository and a real running Ollama instance, not stubbed.
