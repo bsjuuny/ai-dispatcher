@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Orchestrator } from '../../src/core/orchestrator.js';
 import { ProviderRegistry } from '../../src/providers/types.js';
-import type { AIProvider, ProviderCommandPlan } from '../../src/providers/types.js';
+import type { AIProvider, ProviderCommandPlan, ProviderRunOptions } from '../../src/providers/types.js';
 import type { DispatcherTask } from '../../src/models/task.js';
 import type { ProviderId } from '../../src/models/provider.js';
 import type { TaskResult } from '../../src/models/result.js';
@@ -145,6 +145,29 @@ function buildTask(overrides: Partial<DispatcherTask> = {}): DispatcherTask {
     ...overrides,
   };
 }
+
+describe('Orchestrator - non-code-changing commands never get write access', () => {
+  it.each(['ask', 'analyze', 'review'] as const)('runs %s read-only even when execution.sandbox allows writes', async (command) => {
+    const seen: Array<{ sandbox: string; approval: string }> = [];
+    class RecordingProvider extends FakeProvider {
+      override buildCommand(task: DispatcherTask, _context?: unknown, opts?: ProviderRunOptions): ProviderCommandPlan {
+        seen.push({ sandbox: opts!.sandbox, approval: opts!.approval });
+        return super.buildCommand(task);
+      }
+    }
+    const registry = new ProviderRegistry();
+    registry.register(new RecordingProvider('claude', ['analysis', 'review'], [successResult('claude')]));
+    const orchestrator = new Orchestrator({
+      providers: registry,
+      usageStore: new InMemoryUsageStore(),
+      auditLogger: new AuditLogger(new InMemoryAuditSink()),
+      config: parseConfig({ execution: { sandbox: 'danger-full-access', approval: 'on-request' } }),
+    });
+
+    await orchestrator.runTask(buildTask({ command }));
+    expect(seen).toEqual([{ sandbox: 'read-only', approval: 'never' }]);
+  });
+});
 
 describe('Orchestrator - non-code-changing commands (ask/analyze/review)', () => {
   it('completes successfully without touching validation/review at all', async () => {

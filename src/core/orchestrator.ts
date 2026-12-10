@@ -323,13 +323,16 @@ export class Orchestrator {
         try {
           const executionTask = continuationRequired ? continuationTask(task) : task;
           const budget = this.executionBudget(task);
+          // ask/analyze/review run directly in the real repository (no worktree), so
+          // they never inherit the implementer's write access from config.
+          const writes = CODE_CHANGING_COMMANDS.has(task.command);
           const { executionId, result } = await executeOnce(
             provider,
             executionTask,
             context,
             {
-              sandbox: this.deps.config.execution.sandbox,
-              approval: this.deps.config.execution.approval,
+              sandbox: writes ? this.deps.config.execution.sandbox : 'read-only',
+              approval: writes ? this.deps.config.execution.approval : 'never',
               timeoutMs: budget.hardTimeoutMs,
               idleTimeoutMs: budget.idleTimeoutMs,
             },
