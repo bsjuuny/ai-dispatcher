@@ -44,6 +44,21 @@ export default [
     },
   },
   {
+    // Runnable demos: may print, but still spawn processes only through process-runner.
+    files: ['examples/**/*.ts'],
+    languageOptions: {
+      parser: tsParser,
+      parserOptions: { project: './tsconfig.json', sourceType: 'module' },
+      globals: { ...globals.node },
+    },
+    plugins: { '@typescript-eslint': tseslint },
+    rules: {
+      ...tseslint.configs.recommended.rules,
+      'no-undef': 'off',
+      'no-restricted-imports': noSpawnImports,
+    },
+  },
+  {
     files: ['tsup.config.ts', 'vitest.config.ts', 'eslint.config.mjs', 'prettier.config.mjs'],
     languageOptions: {
       parser: tsParser,

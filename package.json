@@ -16,6 +16,7 @@
   },
   "scripts": {
     "build": "tsup",
+    "demo": "tsx examples/mock-demo.ts",
     "dev": "tsx src/cli/index.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
