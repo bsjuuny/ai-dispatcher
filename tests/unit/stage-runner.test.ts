@@ -5,6 +5,7 @@ describe('runValidationStage', () => {
   it('treats an absent command as passed-by-absence, not a failure', async () => {
     const result = await runValidationStage({ stage: 'lint', command: undefined, cwd: '.' });
     expect(result.passed).toBe(true);
+    expect(result.skipped).toBe(true);
     expect(result.outputExcerpt).toContain('skipped');
   });
 

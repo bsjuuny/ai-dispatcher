@@ -14,6 +14,8 @@ export interface CompletionEvidence {
   requireIndependentReview: boolean;
   independentReview: boolean;
   validationPassed: boolean;
+  /** At least one check command actually executed. */
+  validationVerified: boolean;
   reviewBlocking: boolean;
   riskLevel: RiskLevel;
   maxRiskLevel: RiskLevel;
@@ -50,6 +52,9 @@ export function decideAutoApply(evidence: CompletionEvidence): AutoApplyResult {
   }
   if (!evidence.contentHashesMatch) {
     return { decision: 'BLOCKED_BY_POLICY', reasons: ['one or more touched files changed in the real repository since the task started'] };
+  }
+  if (!evidence.validationVerified) {
+    return { decision: 'BLOCKED_BY_POLICY', reasons: ['no validation check ran - unverified changes are not applied automatically'] };
   }
   if (!evidence.autoApplyEnabled) {
     return { decision: 'BLOCKED_BY_POLICY', reasons: ['safety.autoApply.enabled is false'] };

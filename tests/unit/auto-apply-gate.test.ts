@@ -7,6 +7,7 @@ function evidence(overrides: Partial<CompletionEvidence> = {}): CompletionEviden
     requireIndependentReview: false,
     independentReview: false,
     validationPassed: true,
+    validationVerified: true,
     reviewBlocking: false,
     riskLevel: 'LOW',
     maxRiskLevel: 'MEDIUM',
@@ -25,6 +26,12 @@ describe('decideAutoApply', () => {
   it('returns FAILED when validation did not pass', () => {
     const result = decideAutoApply(evidence({ validationPassed: false }));
     expect(result.decision).toBe('FAILED');
+  });
+
+  it('never auto-applies a change that no validation check ran against', () => {
+    const result = decideAutoApply(evidence({ validationVerified: false }));
+    expect(result.decision).toBe('BLOCKED_BY_POLICY');
+    expect(result.reasons[0]).toContain('no validation check ran');
   });
 
   it('returns FAILED when review has blocking findings', () => {

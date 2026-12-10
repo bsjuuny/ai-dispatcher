@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DispatcherTask, TaskStatus } from '../models/task.js';
 import type { ProviderId } from '../models/provider.js';
 import type { TaskResult } from '../models/result.js';
-import type { ValidationResult } from '../models/validation.js';
+import { validationStatus, type ValidationResult } from '../models/validation.js';
 import type { ReviewResult } from '../models/review.js';
 import type { RoutingDecision } from '../models/routing.js';
 import { DispatcherError, isDispatcherError } from '../models/error.js';
@@ -258,6 +258,7 @@ export class Orchestrator {
         requireIndependentReview: this.deps.config.safety.autoApply.requireIndependentReview,
         independentReview: outcome.review?.independentReview ?? false,
         validationPassed: outcome.validation?.passed ?? false,
+        validationVerified: outcome.validation !== undefined && validationStatus(outcome.validation) === 'passed',
         reviewBlocking: outcome.review ? hasBlockingFindings(outcome.review) : false,
         riskLevel: risk.level,
         maxRiskLevel: this.deps.config.safety.autoApply.maxRiskLevel,
@@ -511,7 +512,8 @@ export class Orchestrator {
       await audit.record(task.id, validation.passed ? 'fix.completed' : 'validation.failed', { passed: validation.passed });
     }
 
-    await audit.record(task.id, validation.passed ? 'validation.passed' : 'validation.failed', { failedStage: validation.failedStage });
+    const validationState = validationStatus(validation);
+    await audit.record(task.id, `validation.${validationState}`, { failedStage: validation.failedStage });
 
     if (!validation.passed) {
       task.status = transition(task.status, 'failed', { taskId: task.id });
@@ -522,8 +524,9 @@ export class Orchestrator {
     if (!this.deps.config.review.enabled) {
       task.status = transition(task.status, 'reviewing', { taskId: task.id });
       task.status = transition(task.status, 'completed', { taskId: task.id });
-      await audit.record(task.id, 'task.completed', { verdict: 'SUCCESS' });
-      return { task, routing, attempts, validation, verdict: 'SUCCESS' };
+      const verdict: FinalVerdict = validationState === 'not_run' ? 'SUCCESS_WITH_WARNING' : 'SUCCESS';
+      await audit.record(task.id, 'task.completed', { verdict });
+      return { task, routing, attempts, validation, verdict };
     }
 
     task.status = transition(task.status, 'reviewing', { taskId: task.id });
@@ -600,7 +603,8 @@ export class Orchestrator {
 
     await audit.record(task.id, 'review.completed', { verdict: review.verdict });
 
-    const verdict: FinalVerdict = hasBlockingFindings(review) ? 'FAILED_REVIEW' : review.findings.length > 0 ? 'SUCCESS_WITH_WARNING' : 'SUCCESS';
+    const warned = review.findings.length > 0 || validationStatus(validation) === 'not_run';
+    const verdict: FinalVerdict = hasBlockingFindings(review) ? 'FAILED_REVIEW' : warned ? 'SUCCESS_WITH_WARNING' : 'SUCCESS';
     task.status = transition(task.status, verdict === 'FAILED_REVIEW' ? 'failed' : 'completed', { taskId: task.id });
     await audit.record(task.id, verdict === 'FAILED_REVIEW' ? 'task.failed' : 'task.completed', { verdict });
 

@@ -68,6 +68,8 @@ export class ConsoleAuditSink implements AuditSink {
         return 'Validating...';
       case 'validation.passed':
         return 'Validation: PASSED';
+      case 'validation.not_run':
+        return 'Validation: NOT VERIFIED (no check command configured or detected)';
       case 'validation.failed':
         return `Validation: FAILED at ${String(data['failedStage'] ?? 'unknown stage')}`;
       case 'fix.started':

@@ -12,6 +12,8 @@ import { InMemoryUsageStore } from '../../src/routing/usage-store.js';
 import { AuditLogger, InMemoryAuditSink } from '../../src/logging/audit.js';
 import { parseConfig } from '../../src/config/schema.js';
 import { runProcess } from '../../src/process/process-runner.js';
+import { validationStatus } from '../../src/models/validation.js';
+import { buildTaskResultReport, formatTaskResultReport } from '../../src/reporting/task-result-report.js';
 
 /**
  * A fake AIProvider that never spawns a real process - it directly returns
@@ -872,6 +874,32 @@ describe('Orchestrator - Local LLM Adapter + Hardening: isolated workspace + aut
     const outcome = await orchestrator.runTask(buildTask({ command: 'implement', workingDirectory: repo }));
     expect(outcome.verdict).toBe('BLOCKED_BY_POLICY');
     await expect(access(join(repo, '.github', 'workflows', 'ci.yml'))).rejects.toThrow();
+  });
+
+  it.each([
+    ['isolated with auto-apply enabled', { safety: { autoApply: { enabled: true } } }, 'BLOCKED_BY_POLICY'],
+    ['direct execution', { safety: { workspaceIsolation: { enabled: false } } }, 'SUCCESS_WITH_WARNING'],
+    ['direct execution without review', { safety: { workspaceIsolation: { enabled: false } }, review: { enabled: false } }, 'SUCCESS_WITH_WARNING'],
+  ] as const)('does not report a run with zero checks as verified (%s)', async (_name, config, verdict) => {
+    const registry = new ProviderRegistry();
+    registry.register(new FileWritingFakeProvider('codex', ['implementation'], () => successResult('codex'), 'generated.txt', 'ai output'));
+    registry.register(approvingReviewer());
+    const sink = new InMemoryAuditSink();
+    const orchestrator = new Orchestrator({
+      providers: registry,
+      usageStore: new InMemoryUsageStore(),
+      auditLogger: new AuditLogger(sink),
+      config: parseConfig(config),
+    });
+
+    const outcome = await orchestrator.runTask(buildTask({ command: 'implement', workingDirectory: repo }));
+    expect(outcome.verdict).toBe(verdict);
+    expect(validationStatus(outcome.validation!)).toBe('not_run');
+    expect(sink.events.map((event) => event.type)).toContain('validation.not_run');
+    expect(sink.events.map((event) => event.type)).not.toContain('validation.passed');
+    const report = buildTaskResultReport(outcome);
+    expect(report.how.validation).toMatchObject({ status: 'not_run', passed: false });
+    expect(formatTaskResultReport(report).join('\n')).not.toContain('검증 통과');
   });
 
   it('rejects a second code-changing task on the same repository while one is already running, with a retryable REPOSITORY_LOCKED error', async () => {

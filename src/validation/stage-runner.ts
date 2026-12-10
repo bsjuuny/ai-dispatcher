@@ -13,8 +13,9 @@ export interface RunStageOptions {
 /**
  * Runs a single validation command (build/test/lint/typecheck) through the shared
  * ProcessRunner. When no command is configured or auto-detected for this project
- * (see project/analyzer.ts), the stage is treated as passed-by-absence rather than
- * failed - a project with no lint script isn't lint-broken, it just has no lint step.
+ * (see project/analyzer.ts), the stage does not fail but is marked `skipped` - a
+ * project with no lint script isn't lint-broken, it just has no lint step. When
+ * every stage is skipped, validationStatus() reports 'not_run', not 'passed'.
  */
 export async function runValidationStage(options: RunStageOptions): Promise<ValidationStageResult> {
   const startedAt = Date.now();
@@ -23,6 +24,7 @@ export async function runValidationStage(options: RunStageOptions): Promise<Vali
     return {
       stage: options.stage,
       passed: true,
+      skipped: true,
       durationMs: Date.now() - startedAt,
       outputExcerpt: `No ${options.stage} command configured/detected - skipped.`,
     };
@@ -33,6 +35,7 @@ export async function runValidationStage(options: RunStageOptions): Promise<Vali
     return {
       stage: options.stage,
       passed: true,
+      skipped: true,
       durationMs: Date.now() - startedAt,
       outputExcerpt: `No ${options.stage} command configured/detected - skipped.`,
     };

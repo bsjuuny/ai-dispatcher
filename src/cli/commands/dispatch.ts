@@ -5,6 +5,7 @@ import { buildTaskFromCli } from '../build-task.js';
 import type { ProviderId } from '../../models/provider.js';
 import type { TaskOutcome } from '../../core/orchestrator.js';
 import { isDispatcherError } from '../../models/error.js';
+import { validationStatus } from '../../models/validation.js';
 import {
   buildTaskResultReport,
   formatTaskResultReport,
@@ -48,7 +49,10 @@ export async function runDispatchCommand(
   await ctx.audit.record(task.id, 'task.report.created', { report: resultReport });
 
   ctx.history.updateTaskStatus(task.id, task.status, { endedAt: new Date().toISOString() });
-  if (outcome.validation) ctx.history.recordValidationOutcome(task.id, outcome.validation.passed);
+  // Left empty in history when no check ran: that is neither a pass nor a failure.
+  if (outcome.validation && validationStatus(outcome.validation) !== 'not_run') {
+    ctx.history.recordValidationOutcome(task.id, outcome.validation.passed);
+  }
   if (outcome.review) ctx.history.recordReviewVerdict(task.id, outcome.review.verdict);
 
   if (options.json) {
@@ -62,7 +66,11 @@ export async function runDispatchCommand(
           routing: outcome.routing,
           attempts: outcome.attempts.map((a) => ({ provider: a.provider, status: a.result.status })),
           validation: outcome.validation
-            ? { passed: outcome.validation.passed, failedStage: outcome.validation.failedStage }
+            ? {
+                status: validationStatus(outcome.validation),
+                passed: validationStatus(outcome.validation) === 'passed',
+                failedStage: outcome.validation.failedStage,
+              }
             : undefined,
           review: outcome.review ? { verdict: outcome.review.verdict, findings: outcome.review.findings } : undefined,
           resultReport,
@@ -105,7 +113,14 @@ function printHumanReadable(outcome: TaskOutcome, dryRun: boolean, resultReport:
     lines.push(`Execution [${attempt.provider}]: ${attempt.result.status}`);
   }
   if (outcome.validation) {
-    lines.push(`Validation: ${outcome.validation.passed ? 'PASSED' : `FAILED at ${outcome.validation.failedStage}`}`);
+    const status = validationStatus(outcome.validation);
+    lines.push(
+      status === 'passed'
+        ? 'Validation: PASSED'
+        : status === 'not_run'
+          ? 'Validation: NOT VERIFIED (no check command configured or detected)'
+          : `Validation: FAILED at ${outcome.validation.failedStage}`,
+    );
   }
   if (outcome.review) {
     lines.push(`Review (${outcome.review.reviewer}, independent=${outcome.review.independentReview}): ${outcome.review.verdict}`);

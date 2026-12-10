@@ -3,6 +3,8 @@ export type ValidationStageName = 'git-diff' | 'typecheck' | 'lint' | 'build' | 
 export interface ValidationStageResult {
   stage: ValidationStageName;
   passed: boolean;
+  /** No command was configured or detected, so nothing was executed. */
+  skipped?: boolean;
   command?: string[];
   exitCode?: number | null;
   durationMs: number;
@@ -28,4 +30,16 @@ export interface ValidationResult {
   fixLoopIterations: number;
   fixLoopExhausted: boolean;
   durationMs: number;
+}
+
+export type ValidationStatus = 'passed' | 'failed' | 'not_run';
+
+/**
+ * `ValidationResult.passed` only means "nothing failed". A run in which no check
+ * command was executed is 'not_run' and must never be presented as verified. The
+ * git-diff stage inspects paths only and does not count as a check.
+ */
+export function validationStatus(result: ValidationResult): ValidationStatus {
+  if (!result.passed) return 'failed';
+  return result.stages.some((stage) => stage.stage !== 'git-diff' && !stage.skipped) ? 'passed' : 'not_run';
 }

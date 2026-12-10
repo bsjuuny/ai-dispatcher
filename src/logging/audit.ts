@@ -24,6 +24,7 @@ export type AuditEventType =
   | 'validation.started'
   | 'validation.passed'
   | 'validation.failed'
+  | 'validation.not_run'
   | 'fix.started'
   | 'fix.completed'
   | 'review.started'

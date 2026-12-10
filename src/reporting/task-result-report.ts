@@ -1,5 +1,6 @@
 import type { ChangeDisposition, TaskOutcome } from '../core/orchestrator.js';
 import type { ProviderId } from '../models/provider.js';
+import { validationStatus, type ValidationStatus } from '../models/validation.js';
 
 export interface TaskResultReport {
   who: {
@@ -36,9 +37,10 @@ export interface TaskResultReport {
     workUnits: Array<{ id: string; objective: string; owner: string }>;
     attempts: Array<{ provider: ProviderId; status: string; durationMs: number }>;
     validation?: {
+      status: ValidationStatus;
       passed: boolean;
       failedStage?: string;
-      stages: Array<{ stage: string; passed: boolean; durationMs: number }>;
+      stages: Array<{ stage: string; passed: boolean; skipped: boolean; durationMs: number }>;
     };
     review?: {
       reviewer: ProviderId;
@@ -110,11 +112,13 @@ export function buildTaskResultReport(
       })),
       validation: outcome.validation
         ? {
-            passed: outcome.validation.passed,
+            status: validationStatus(outcome.validation),
+            passed: validationStatus(outcome.validation) === 'passed',
             failedStage: outcome.validation.failedStage,
             stages: outcome.validation.stages.map((stage) => ({
               stage: stage.stage,
-              passed: stage.passed,
+              passed: stage.passed && !stage.skipped,
+              skipped: stage.skipped ?? false,
               durationMs: stage.durationMs,
             })),
           }
@@ -140,9 +144,11 @@ export function formatTaskResultReport(report: TaskResultReport): string[] {
     : '';
   const files = report.where.changedFiles.length > 0 ? report.where.changedFiles.join(', ') : '없음';
   const validation = report.how.validation
-    ? report.how.validation.passed
+    ? report.how.validation.status === 'passed'
       ? '검증 통과'
-      : `검증 실패(${report.how.validation.failedStage ?? '단계 미상'})`
+      : report.how.validation.status === 'not_run'
+        ? '검증 안 됨(실행할 검사 없음)'
+        : `검증 실패(${report.how.validation.failedStage ?? '단계 미상'})`
     : '검증 없음';
   const review = report.how.review ? `검토 ${report.how.review.verdict}` : '검토 없음';
   const attempts = report.how.attempts.length > 0
