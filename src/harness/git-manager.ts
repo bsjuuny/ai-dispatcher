@@ -3,6 +3,7 @@ import { resolve, sep } from 'node:path';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { DispatcherError } from '../models/error.js';
 import { runProcess } from '../process/process-runner.js';
+import { findProtectedPaths } from '../safety/protected-paths.js';
 import type { ProcessExecutor } from './herdr-adapter.js';
 
 export interface TaskWorktrees {
@@ -93,25 +94,31 @@ export class HarnessGitManager {
     return { taskId: task.taskId, subtaskId, branch, path };
   }
 
-  async commitSubtask(worktree: SubtaskWorktree, message: string, expectedFiles: string[] = []): Promise<string | undefined> {
+  async commitSubtask(
+    worktree: SubtaskWorktree,
+    message: string,
+    expectedFiles: string[] = [],
+    protectedPaths: string[] = [],
+  ): Promise<string | undefined> {
     const status = await this.git(['status', '--porcelain'], worktree.path);
     if (!status.stdout.trim()) return undefined;
     await this.requireSuccess(['add', '--all'], worktree.path);
-    await this.assertSafeStagedChanges(worktree.path, expectedFiles);
+    await this.assertSafeStagedChanges(worktree.path, expectedFiles, protectedPaths);
     await this.requireSuccess(['commit', '-m', message], worktree.path, 60_000);
     const revision = await this.requireSuccess(['rev-parse', 'HEAD'], worktree.path);
     return revision.stdout.trim();
   }
 
-  async assertSafeIntegrationChanges(task: TaskWorktrees, expectedFiles: string[] = []): Promise<void> {
+  async assertSafeIntegrationChanges(task: TaskWorktrees, expectedFiles: string[] = [], protectedPaths: string[] = []): Promise<void> {
     await this.requireSuccess(['add', '--all'], task.integrationPath);
     await this.assertSafeDiff(
       task.integrationPath,
       ['diff', '--name-status', '-z', `${task.baseRef}...HEAD`],
       ['diff', '--unified=0', '--no-ext-diff', `${task.baseRef}...HEAD`],
       expectedFiles,
+      protectedPaths,
     );
-    await this.assertSafeStagedChanges(task.integrationPath, expectedFiles);
+    await this.assertSafeStagedChanges(task.integrationPath, expectedFiles, protectedPaths);
   }
 
   async mergeSubtask(task: TaskWorktrees, subtask: SubtaskWorktree): Promise<MergeResult> {
@@ -206,18 +213,29 @@ export class HarnessGitManager {
     return false;
   }
 
-  private async assertSafeStagedChanges(cwd: string, expectedFiles: string[]): Promise<void> {
+  private async assertSafeStagedChanges(cwd: string, expectedFiles: string[], protectedPaths: string[]): Promise<void> {
     await this.assertSafeDiff(
       cwd,
       ['diff', '--cached', '--name-status', '-z'],
       ['diff', '--cached', '--unified=0', '--no-ext-diff'],
       expectedFiles,
+      protectedPaths,
     );
   }
 
-  private async assertSafeDiff(cwd: string, namesArgs: string[], diffArgs: string[], expectedFiles: string[]): Promise<void> {
+  private async assertSafeDiff(
+    cwd: string,
+    namesArgs: string[],
+    diffArgs: string[],
+    expectedFiles: string[],
+    protectedPaths: string[],
+  ): Promise<void> {
     const names = await this.requireSuccess(namesArgs, cwd);
     const changed = parseNameStatus(names.stdout);
+    const touched = findProtectedPaths(changed.map((entry) => entry.path), protectedPaths);
+    if (touched.length > 0) {
+      throw gitError('SAFETY_POLICY_VIOLATION', `Changes to protected paths (pull_request.protected_paths) are blocked: ${touched.join(', ')}`);
+    }
     const deletedTests = changed.filter((entry) => entry.status.startsWith('D') && isTestFile(entry.path));
     if (deletedTests.length > 0) {
       throw gitError('SAFETY_POLICY_VIOLATION', `Deleting tests is prohibited: ${deletedTests.map((entry) => entry.path).join(', ')}`);

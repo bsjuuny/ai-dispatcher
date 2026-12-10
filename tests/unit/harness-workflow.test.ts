@@ -223,6 +223,27 @@ describe('HarnessWorkflow', () => {
   });
 });
 
+describe('HarnessWorkflow protected paths', () => {
+  it('fails a task whose change touches a default protected path, without delivering it', async () => {
+    const { workflow, worktrees, state } = reviewedWorkflow({
+      run: async (request) => {
+        if (request.kind === 'codex') {
+          mkdirSync(join(request.workingDirectory, '.github'), { recursive: true });
+          writeFileSync(join(request.workingDirectory, '.github', 'ci.yml'), 'on: push\n');
+        }
+        return agentResult(request, '{"verdict":"APPROVE","issues":[]}');
+      },
+    });
+
+    const result = await workflow.start('Add a workflow');
+    expect(result).toMatchObject({ status: 'FAILED', errorCode: 'SAFETY_POLICY_VIOLATION' });
+    expect(result.metadata['failureDetail']).toContain('.github/ci.yml');
+    expect(result.metadata['delivery']).toBeUndefined();
+    expect(git(join(worktrees, result.id, 'integration'), ['ls-tree', '-r', '--name-only', 'HEAD'])).toBe('base.txt');
+    state.close();
+  });
+});
+
 function agentResult(request: HarnessAgentRequest, output: string): HarnessAgentResult {
   return { name: request.name, state: 'done', output, workspaceId: 'workspace', paneId: 'pane' };
 }

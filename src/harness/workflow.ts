@@ -270,7 +270,12 @@ export class HarnessWorkflow {
             quality = await this.traceSubtaskQuality(taskId, dagTask.id, worktree.path, subtaskRetry);
           }
           if (!quality.passed) throw new DispatcherError({ code: quality.errorCode ?? 'VALIDATION_FAILED', message: `Subtask ${dagTask.id} failed quality: ${quality.failedStages.join(', ') || quality.errorCode}.`, retryable: true, taskId });
-          await this.deps.git.commitSubtask(worktree, `feat(${taskId.toLowerCase()}): ${dagTask.title}`, dagTask.files);
+          await this.deps.git.commitSubtask(
+            worktree,
+            `feat(${taskId.toLowerCase()}): ${dagTask.title}`,
+            dagTask.files,
+            config.pull_request.protected_paths,
+          );
           const merged = await this.deps.git.mergeSubtask(taskWorktree, worktree);
           if (merged.status === 'CONFLICT') throw new DispatcherError({ code: 'GIT_COMMAND_FAILED', message: `Merge conflict for ${dagTask.id}; automatic conflict resolution was not attempted.`, retryable: false, taskId });
         },
@@ -288,7 +293,11 @@ export class HarnessWorkflow {
       tasks.enterPhase(taskId, 'COMMIT');
       const github = this.deps.githubFactory(taskWorktree.integrationPath);
       const revision = await this.deps.telemetry.trace(taskId, 'COMMIT', 'phase', {}, async () => {
-        await this.deps.git.assertSafeIntegrationChanges(taskWorktree, plan.tasks.flatMap((task) => task.files));
+        await this.deps.git.assertSafeIntegrationChanges(
+          taskWorktree,
+          plan.tasks.flatMap((task) => task.files),
+          config.pull_request.protected_paths,
+        );
         await this.deps.git.assertIntegrationUnchanged(taskWorktree, outcome.reviewedTree);
         return github.commitIntegration(taskId, titleFromRequirement(requirement));
       });
@@ -332,6 +341,10 @@ export class HarnessWorkflow {
       if (code === 'AGENT_BLOCKED') return tasks.block(taskId, code);
       if (code === 'BUDGET_EXCEEDED') return tasks.block(taskId, code, true);
       if (code === 'CI_CHECK_PENDING' && tasks.get(taskId).phase === 'CI_WAIT') return tasks.wait(taskId, code);
+      // Safety refusals name the offending files; keep that so the user can act on it.
+      if (code === 'SAFETY_POLICY_VIOLATION') {
+        tasks.recordMetadata(taskId, { failureDetail: scrubSecrets((cause as Error).message).slice(0, 2_000) });
+      }
       this.deps.log.append(taskId, 'workflow.failed', { errorCode: code });
       return tasks.fail(taskId, code);
     }

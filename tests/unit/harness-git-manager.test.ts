@@ -102,6 +102,41 @@ describe('HarnessGitManager', () => {
   });
 
 
+  it('refuses to commit a subtask that touches a protected path, including by rename', async () => {
+    const test = fixture();
+    const manager = new HarnessGitManager(test.repo, test.worktrees);
+    const task = await manager.createTaskWorktree('TASK-014', 'master');
+    const added = await manager.createSubtaskWorktree(task, 'ADD');
+    mkdirSync(join(added.path, 'auth'));
+    writeFileSync(join(added.path, 'auth', 'session.ts'), 'export const open = true;\n');
+    const head = git(added.path, ['rev-parse', 'HEAD']);
+    await expect(manager.commitSubtask(added, 'bad', [], ['auth/**'])).rejects.toMatchObject({
+      code: 'SAFETY_POLICY_VIOLATION',
+      message: expect.stringContaining('auth/session.ts'),
+    });
+    expect(git(added.path, ['rev-parse', 'HEAD'])).toBe(head);
+
+    const moved = await manager.createSubtaskWorktree(task, 'MOVE');
+    renameSync(join(moved.path, 'app.txt'), join(moved.path, 'moved.txt'));
+    await expect(manager.commitSubtask(moved, 'bad', [], ['app.txt'])).rejects.toMatchObject({ code: 'SAFETY_POLICY_VIOLATION' });
+
+    const allowed = await manager.createSubtaskWorktree(task, 'OK');
+    writeFileSync(join(allowed.path, 'authors.txt'), 'not protected\n');
+    await expect(manager.commitSubtask(allowed, 'ok', [], ['auth/**'])).resolves.toMatch(/^[a-f0-9]{40}$/);
+  });
+
+  it('blocks protected paths already committed on the integration branch or left uncommitted', async () => {
+    const test = fixture();
+    const manager = new HarnessGitManager(test.repo, test.worktrees);
+    const task = await manager.createTaskWorktree('TASK-015', 'master');
+    mkdirSync(join(task.integrationPath, 'infra'));
+    writeFileSync(join(task.integrationPath, 'infra', 'main.tf'), 'resource\n');
+    await expect(manager.assertSafeIntegrationChanges(task, [], ['infra/**'])).rejects.toMatchObject({ code: 'SAFETY_POLICY_VIOLATION' });
+    git(task.integrationPath, ['commit', '-m', 'agent committed on its own']);
+    await expect(manager.assertSafeIntegrationChanges(task, [], ['infra/**'])).rejects.toMatchObject({ code: 'SAFETY_POLICY_VIOLATION' });
+    await expect(manager.assertSafeIntegrationChanges(task, [], [])).resolves.toBeUndefined();
+  });
+
   it('creates isolated integration/subtask branches and merges a committed subtask', async () => {
     const test = fixture();
     const manager = new HarnessGitManager(test.repo, test.worktrees);

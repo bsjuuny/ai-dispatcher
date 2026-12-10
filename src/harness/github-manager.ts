@@ -1,3 +1,4 @@
+import { findProtectedPaths } from '../safety/protected-paths.js';
 import { DispatcherError } from '../models/error.js';
 import { runProcess } from '../process/process-runner.js';
 import type { ProcessExecutor } from './herdr-adapter.js';
@@ -137,7 +138,7 @@ export class GitHubManager {
   }
 
   static permitsAutoMerge(changedFiles: string[], protectedGlobs: string[]): boolean {
-    return changedFiles.every((file) => !protectedGlobs.some((glob) => matchesProtectedPath(file, glob)));
+    return findProtectedPaths(changedFiles, protectedGlobs).length === 0;
   }
 
   private async currentBranch(): Promise<string> {
@@ -225,13 +226,6 @@ function parseChecksOutcome(outcome: Awaited<ReturnType<ProcessExecutor>>): CiCh
   if (/no (?:required )?checks? (?:reported|found)/i.test(`${outcome.stderr}\n${outcome.stdout}`)) return [];
   if (outcome.exitCode === 0 && !source) return [];
   throw error('CI_CHECK_FAILED', outcome.stderr || outcome.stdout || `GitHub checks exited with code ${outcome.exitCode}.`, true);
-}
-
-function matchesProtectedPath(file: string, glob: string): boolean {
-  const normalizedFile = file.replace(/\\/g, '/');
-  const normalizedGlob = glob.replace(/\\/g, '/');
-  if (normalizedGlob.endsWith('/**')) return normalizedFile.startsWith(normalizedGlob.slice(0, -3));
-  return normalizedFile === normalizedGlob;
 }
 
 function error(
