@@ -22,7 +22,7 @@ someone may place into a portable USB kit; those carry their own licenses.
 | is-plain-obj | 4.1.0 | MIT |
 | is-stream | 4.0.1 | MIT |
 | is-unicode-supported | 2.1.0 | MIT |
-| js-yaml | 5.3.0 | MIT |
+| js-yaml | 5.5.1 | MIT |
 | npm-run-path | 6.0.0 | MIT |
 | parse-ms | 4.0.0 | MIT |
 | path-key | 4.0.0 | MIT |
@@ -32,7 +32,7 @@ someone may place into a portable USB kit; those carry their own licenses.
 | unicorn-magic | 0.3.0 | MIT |
 | which-command | 0.1.0 | MIT |
 | yoctocolors | 2.2.0 | MIT |
-| zod | 4.4.3 | MIT |
+| zod | 4.6.7 | MIT |
 
 ## @sec-ant/readable-stream 0.4.1 (LICENSE)
 
@@ -417,7 +417,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-## js-yaml 5.3.0 (LICENSE)
+## js-yaml 5.5.1 (LICENSE)
 
 ````text
 (The MIT License)
@@ -576,7 +576,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
-## zod 4.4.3 (LICENSE)
+## zod 4.6.7 (LICENSE)
 
 ````text
 MIT License

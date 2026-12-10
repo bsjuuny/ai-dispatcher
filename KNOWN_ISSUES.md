@@ -33,7 +33,7 @@
 ## Packaging and dependencies
 
 - Without Visual Studio C++ Build Tools on Windows, `@vscode/windows-process-tree` is left out of the bundle (and out of a portable kit); `taskkill` remains.
-- `pnpm audit` on 2026-12-10 reported 20 advisories, 2 of them in production dependencies (`zod` 4.4.3, `js-yaml` 5.3.0). Dependencies have not been updated yet.
+- `pnpm-workspace.yaml` overrides `vite` and `esbuild` (build/test tooling) to patched versions; `tsup` 8 declares an older `esbuild` range. `pnpm audit` reported no known advisories on 2026-12-10.
 - CLI command-layer files (`src/cli/commands/*`, `src/cli/bootstrap.ts`) have no automated tests.
 - Local autonomous coding quality depends on the model.
 
