@@ -2,6 +2,8 @@ import { findProtectedPaths } from '../safety/protected-paths.js';
 import { DispatcherError } from '../models/error.js';
 import { runProcess } from '../process/process-runner.js';
 import type { ProcessExecutor } from './herdr-adapter.js';
+import { PrivacyGate } from './privacy-gate.js';
+import { requirePrivacyPass } from './privacy-policy.js';
 
 export interface PullRequestInfo {
   number: number;
@@ -46,15 +48,24 @@ export class GitHubManager {
     const status = await this.git(['status', '--porcelain']);
     if (status.stdout.trim()) {
       await this.requireGit(['add', '--all']);
-      await this.requireGit(['commit', '-m', conventionalTitle(title)], 60_000);
+      const message = conventionalTitle(title);
+      requirePrivacyPass(await new PrivacyGate(this.projectRoot, this.execute).staged(message));
+      await this.requireGit(['commit', '-m', message], 60_000);
     }
     return (await this.requireGit(['rev-parse', 'HEAD'])).stdout.trim();
   }
 
-  async pushIntegration(taskId: string): Promise<string> {
+  async pushIntegration(taskId: string, expectedRevision?: string): Promise<string> {
     const branch = await this.currentBranch();
     this.assertTaskBranch(taskId, branch);
-    const outcome = await this.requireGit(['push', '--set-upstream', 'origin', branch], 120_000);
+    const tip = await new PrivacyGate(this.projectRoot, this.execute).integration(branch, expectedRevision);
+    const outcome = await this.git(['push', '--no-follow-tags', 'origin', tip + ':refs/heads/' + branch], 120_000);
+    if (outcome.exitCode !== 0 || outcome.timedOut) {
+      throw error('GIT_COMMAND_FAILED', 'Push failed. Verify the target and Git hook status locally.', false);
+    }
+    // 해시로 고정해 전송한 뒤 기존 브랜치 추적 설정을 복원한다.
+    const tracking = await this.git(['branch', '--set-upstream-to=origin/' + branch, branch]);
+    if (tracking.exitCode !== 0) return 'Pushed. Upstream tracking could not be configured.';
     return outcome.stdout.trim();
   }
 
@@ -63,10 +74,12 @@ export class GitHubManager {
     if (isProtectedBranch(input.branch)) {
       throw error('SAFETY_POLICY_VIOLATION', `Refusing to create a PR from protected branch ${input.branch}.`, false);
     }
+    const title = conventionalTitle(input.title);
+    requirePrivacyPass(await new PrivacyGate(this.projectRoot, this.execute).message([input.branch, input.baseBranch, title, input.body].join('\n')));
     await this.assertAuthenticated();
     const create = await this.command('gh', [
       'pr', 'create', '--base', input.baseBranch, '--head', input.branch,
-      '--title', conventionalTitle(input.title), '--body', input.body,
+      '--title', title, '--body', input.body,
     ], 60_000);
     if (create.exitCode !== 0) throw error('PR_CREATION_FAILED', create.stderr || create.stdout, true);
     return this.pullRequest(input.branch);
@@ -147,7 +160,7 @@ export class GitHubManager {
 
   private assertTaskBranch(taskId: string, branch: string): void {
     if (isProtectedBranch(branch) || branch !== `ai/${taskId}/integration`) {
-      throw error('SAFETY_POLICY_VIOLATION', `Expected ai/${taskId}/integration, got ${branch || '(detached HEAD)'}.`, false);
+      throw error('SAFETY_POLICY_VIOLATION', 'Expected the task integration branch.', false);
     }
   }
 

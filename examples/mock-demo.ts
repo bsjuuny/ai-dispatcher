@@ -5,10 +5,13 @@
  *
  * Real: routing rules, git worktrees, the quality gate (runs an actual Node check),
  * the review/final-gate logic and the commit. Fake: the architect, implementer and
- * reviewer, which return fixed answers. No AI CLI, API key, Herdr, GitHub or network
- * access is used, so this shows the control flow, not model quality.
+ * reviewers, including a loopback privacy fixture for the temporary repo only.
+ * No AI CLI, API key, Herdr, GitHub or external network access is used.
  */
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -37,6 +40,49 @@ const REQUIREMENT = 'Add a discount helper used by the dashboard';
 const WRONG = 'export const applyDiscount = (price, percent) => price - percent;\n';
 const UNBOUNDED = 'export const applyDiscount = (price, percent) => price * (1 - percent / 100);\n';
 const BOUNDED = 'export const applyDiscount = (price, percent) => price * (1 - Math.min(Math.max(percent, 0), 100) / 100);\n';
+
+// Exercise the real client without consulting the operator's model. Only the demo's
+// fixed source files and synthetic identity can be reviewed by this fixture.
+async function demoReviewer(repo: string) {
+  const id = 'demo-' + randomUUID();
+  const server = createServer(async (request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    if (request.url === '/v1/models') {
+      response.end(JSON.stringify({ data: [{ id }] }));
+      return;
+    }
+    try {
+      let body = '';
+      for await (const chunk of request) {
+        body += chunk;
+        if (body.length > 16_384) throw new Error();
+      }
+      const input = JSON.parse(body);
+      const { records, stage } = JSON.parse(input.messages[1].content);
+      if (request.url !== '/v1/chat/completions' || input.model !== id ||
+          !['staged', 'commit'].includes(stage) ||
+          !records.some((item: { text: string }) => item.text === 'Mock Demo <demo@example.invalid>') ||
+          !records.every(({ label, text }: { label: string; text: string }) =>
+            ['AUTHOR', 'COMMITTER', 'branch', 'message'].includes(label) ||
+            text === 'discount.mjs' || text.trimEnd() === BOUNDED.trimEnd() || text.trimEnd() === UNBOUNDED.trimEnd())) throw new Error();
+      const content = JSON.stringify({ verdict: 'PASS', findings: [] });
+      response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Demo reviewer could not start');
+    writeFileSync(join(repo, '.git', 'dispatcher-privacy.json'), JSON.stringify({ reviewModel: id, reviewPort: address.port }));
+    return server;
+  } catch (cause) {
+    server.close();
+    throw cause;
+  }
+}
 
 const CHECK = `import { applyDiscount } from './discount.mjs';
 const actual = applyDiscount(200, 10);
@@ -73,6 +119,7 @@ async function scenario(log: (line: string) => void, behaviour: 'never-fixes' | 
   mkdirSync(repo);
   mkdirSync(worktrees);
   const state = new HistoryRepository(openDatabase(':memory:'));
+  let reviewer: Awaited<ReturnType<typeof demoReviewer>> | undefined;
   try {
     await git(repo, 'init', '-b', 'main');
     await git(repo, 'config', 'user.email', 'demo@example.invalid');
@@ -80,6 +127,7 @@ async function scenario(log: (line: string) => void, behaviour: 'never-fixes' | 
     writeFileSync(join(repo, 'check.mjs'), CHECK);
     await git(repo, 'add', 'check.mjs');
     await git(repo, 'commit', '-m', 'add acceptance check');
+    reviewer = await demoReviewer(repo);
 
     const config = parseHarnessConfig({
       git: { base_branch: 'main', worktree_directory: worktrees },
@@ -125,6 +173,7 @@ async function scenario(log: (line: string) => void, behaviour: 'never-fixes' | 
     log(`  [result] committed on the task branch: ${committed.join(', ') || 'nothing'} (main is untouched)`);
     return { phase: task.phase, status: task.status, errorCode: task.errorCode, committed, reviewPrompts };
   } finally {
+    reviewer?.close();
     state.close();
     rmSync(root, { recursive: true, force: true });
   }

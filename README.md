@@ -69,7 +69,9 @@ pnpm build
 
 Real runs additionally need an authenticated `claude` and/or `codex` CLI, or a local model server. The Harness also needs Herdr, and `gh` for PR delivery.
 
-## Demo (no keys, no AI CLI, no network)
+## Demo (no keys, AI CLI or internet access required)
+
+The temporary repository uses a loopback privacy fixture for the scripted demo files. It does not use your review model.
 
 ```bash
 pnpm demo
@@ -124,6 +126,8 @@ There is no contributor process yet and no external contributions so far. Issues
 # Reference
 
 ### AI Development Harness V4
+
+Commits, pushes and PR creation require pattern checks and AI privacy review. Interactive agents can use `--for-agent` to prepare a direct review. Automated delivery and installed Git hooks require a local model. See [privacy checks and optional Git hooks](docs/privacy.md).
 
 V4 adds the `harness` command and the **AI Development Control Center**. Responsibility is deliberately separated: Jev decides routing, Claude plans and reviews, Codex implements, Herdr runs agent sessions, Git worktrees isolate changes, command exit codes decide quality, and the Harness persists and resumes workflow state.
 

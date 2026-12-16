@@ -9,9 +9,11 @@ import { runHarnessDoctor } from './doctor.js';
 import { buildHarnessRequirement } from './context-input.js';
 import { exportDiagnosticBundle } from './diagnostics.js';
 import type { TraceSpanRecord } from './telemetry.js';
+import { registerPrivacy } from './privacy-cli.js';
 
 const program = new Command();
 program.name('harness').description('Resumable AI Development Control Center.');
+registerPrivacy(program);
 
 program
   .command('run <task>')

@@ -22,6 +22,9 @@ import { WorkflowLeaseManager } from '../../src/harness/workflow-lease.js';
 import { openDatabase } from '../../src/history/db.js';
 import { HistoryRepository } from '../../src/history/repository.js';
 import type { ProcessOutcome } from '../../src/process/process-runner.js';
+import { mockPrivacyReviewer } from './privacy-fixture.js';
+
+mockPrivacyReviewer();
 
 const roots: string[] = [];
 
@@ -164,6 +167,15 @@ describe('HarnessWorkflow', () => {
     expect(telemetry.summary(result.id)).toMatchObject({ codexCalls: 2, jevCalls: 2 });
     expect(readFileSync(join(repo, '.ai-harness', 'artifacts', result.id, 'plan.json'), 'utf8')).not.toContain('Fix typo');
     expect(JSON.stringify(result.metadata)).not.toContain('Fix typo');
+    expect(git(join(worktrees, result.id, 'integration'), ['log', '--format=%B'])).not.toContain('Fix typo');
+
+    const origin = join(root, 'empty.git');
+    git(repo, ['init', '--bare', origin]);
+    git(repo, ['remote', 'add', 'origin', origin]);
+    writeFileSync(join(repo, '.git', 'dispatcher-privacy.json'), JSON.stringify({ blockedTerms: ['implemented'] }));
+    tasks.fail(result.id, 'GIT_COMMAND_FAILED');
+    expect(await workflow.resume(result.id)).toMatchObject({ status: 'BLOCKED', phase: 'PUSH', errorCode: 'PRIVACY_BLOCKED' });
+    expect(git(repo, ['--git-dir=' + origin, 'for-each-ref'])).toBe('');
 
     deliveryMode = 'ci';
     tasks.recordMetadata(result.id, {

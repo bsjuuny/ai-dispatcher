@@ -5,6 +5,8 @@ import { DispatcherError } from '../models/error.js';
 import { runProcess } from '../process/process-runner.js';
 import { findProtectedPaths } from '../safety/protected-paths.js';
 import type { ProcessExecutor } from './herdr-adapter.js';
+import { PrivacyGate } from './privacy-gate.js';
+import { requirePrivacyPass } from './privacy-policy.js';
 
 export interface TaskWorktrees {
   taskId: string;
@@ -104,6 +106,7 @@ export class HarnessGitManager {
     if (!status.stdout.trim()) return undefined;
     await this.requireSuccess(['add', '--all'], worktree.path);
     await this.assertSafeStagedChanges(worktree.path, expectedFiles, protectedPaths);
+    requirePrivacyPass(await new PrivacyGate(worktree.path, this.execute).staged(message));
     await this.requireSuccess(['commit', '-m', message], worktree.path, 60_000);
     const revision = await this.requireSuccess(['rev-parse', 'HEAD'], worktree.path);
     return revision.stdout.trim();
@@ -111,6 +114,7 @@ export class HarnessGitManager {
 
   async assertSafeIntegrationChanges(task: TaskWorktrees, expectedFiles: string[] = [], protectedPaths: string[] = []): Promise<void> {
     await this.requireSuccess(['add', '--all'], task.integrationPath);
+    requirePrivacyPass(await new PrivacyGate(task.integrationPath, this.execute).staged());
     await this.assertSafeDiff(
       task.integrationPath,
       ['diff', '--name-status', '-z', `${task.baseRef}...HEAD`],
@@ -124,11 +128,26 @@ export class HarnessGitManager {
   async mergeSubtask(task: TaskWorktrees, subtask: SubtaskWorktree): Promise<MergeResult> {
     return this.withIntegrationLock(task.integrationPath, async () => {
       const result = await this.git(
-        ['merge', '--no-ff', '--no-edit', subtask.branch],
+        ['merge', '--no-ff', '--no-commit', subtask.branch],
         task.integrationPath,
         60_000,
       );
-      if (result.exitCode === 0) return { status: 'MERGED', stdout: result.stdout, stderr: result.stderr };
+      if (result.exitCode === 0) {
+        const pending = await this.git(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], task.integrationPath);
+        if (pending.exitCode === 0) {
+          const message = 'Merge ' + subtask.branch + ' into ' + task.integrationBranch;
+          try {
+            requirePrivacyPass(await new PrivacyGate(task.integrationPath, this.execute).staged(message));
+            await this.requireSuccess(['commit', '-m', message], task.integrationPath, 60_000);
+          } catch (cause) {
+            await this.git(['merge', '--abort'], task.integrationPath);
+            throw cause;
+          }
+        } else if (pending.exitCode !== 1) {
+          throw gitError('GIT_COMMAND_FAILED', 'Unable to verify merge state.');
+        }
+        return { status: 'MERGED', stdout: result.stdout, stderr: result.stderr };
+      }
       await this.git(['merge', '--abort'], task.integrationPath);
       return { status: 'CONFLICT', stdout: result.stdout, stderr: result.stderr };
     });

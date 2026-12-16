@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HarnessGitManager, projectWorktreeRoot } from '../../src/harness/git-manager.js';
 import type { ProcessExecutor } from '../../src/harness/herdr-adapter.js';
+import { mockPrivacyReviewer } from './privacy-fixture.js';
+
+mockPrivacyReviewer();
 
 interface Fixture {
   root: string;
@@ -194,7 +197,8 @@ describe('HarnessGitManager', () => {
   it('serializes concurrent merges into the same integration worktree', async () => {
     let active = 0;
     let maxActive = 0;
-    const execute: ProcessExecutor = async () => {
+    const execute: ProcessExecutor = async ({ args }) => {
+      if (args.includes('MERGE_HEAD')) return { exitCode: 1, stdout: '', stderr: '', timedOut: false, durationMs: 1 };
       active += 1;
       maxActive = Math.max(maxActive, active);
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -202,10 +206,10 @@ describe('HarnessGitManager', () => {
       return { exitCode: 0, stdout: 'merged', stderr: '', timedOut: false, durationMs: 10 };
     };
     const manager = new HarnessGitManager('C:/repo', 'C:/worktrees', execute);
-    const task = { taskId: 'TASK-001', integrationBranch: 'ai/TASK-001/integration', integrationPath: 'C:/worktrees/TASK-001/integration', baseRef: 'main' };
+    const task = { taskId: 'TASK-001', integrationBranch: 'ai/TASK-001/integration', integrationPath: '/worktrees/TASK-001/integration', baseRef: 'main' };
     await Promise.all([
-      manager.mergeSubtask(task, { taskId: task.taskId, subtaskId: 'T1', branch: 'ai/TASK-001/T1', path: 'C:/worktrees/TASK-001/T1' }),
-      manager.mergeSubtask(task, { taskId: task.taskId, subtaskId: 'T2', branch: 'ai/TASK-001/T2', path: 'C:/worktrees/TASK-001/T2' }),
+      manager.mergeSubtask(task, { taskId: task.taskId, subtaskId: 'T1', branch: 'ai/TASK-001/T1', path: '/worktrees/TASK-001/T1' }),
+      manager.mergeSubtask(task, { taskId: task.taskId, subtaskId: 'T2', branch: 'ai/TASK-001/T2', path: '/worktrees/TASK-001/T2' }),
     ]);
     expect(maxActive).toBe(1);
   });

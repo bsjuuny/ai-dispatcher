@@ -100,7 +100,8 @@ export class HarnessWorkflow {
       const github = this.deps.githubFactory(delivery.integrationPath);
       try {
       if (delivery.state === 'COMMITTED') {
-        await this.deps.telemetry.trace(taskId, 'PUSH', 'phase', { resuming: true }, () => github.pushIntegration(taskId));
+        this.deps.tasks.enterPhase(taskId, 'PUSH');
+        await this.deps.telemetry.trace(taskId, 'PUSH', 'phase', { resuming: true }, () => github.pushIntegration(taskId, delivery.revision));
         delivery.state = 'PUSHED';
         this.deps.tasks.recordMetadata(taskId, { delivery });
       }
@@ -110,11 +111,12 @@ export class HarnessWorkflow {
             return await github.pullRequest(delivery.branch);
           } catch (cause) {
             if (!isDispatcherError(cause) || cause.code !== 'PR_CREATION_FAILED' || delivery.state !== 'PUSHED') throw cause;
+            this.deps.tasks.enterPhase(taskId, 'PR_CREATE');
             return github.createPullRequest({
               taskId,
               branch: delivery.branch,
               baseBranch: delivery.baseBranch,
-              title: task.title,
+              title: `Implement ${taskId}`,
               body: `## Harness Task\n${taskId}\n\nResumed from a persisted delivery checkpoint.\n\n## Review\n- ${reviewSummary(task.metadata['review'])}`,
             });
           }
@@ -125,6 +127,10 @@ export class HarnessWorkflow {
       this.deps.tasks.enterPhase(taskId, 'CI_WAIT', { status: 'WAITING' });
       return await this.waitForCi(taskId, delivery.branch, github, true);
       } catch (cause) {
+        if (isDispatcherError(cause) && cause.code === 'PRIVACY_BLOCKED') {
+          this.deps.log.append(taskId, 'privacy.blocked', { reason: cause.message });
+          return this.deps.tasks.block(taskId, cause.code);
+        }
         if (isDispatcherError(cause) && cause.code === 'CI_CHECK_PENDING') {
           this.deps.log.append(taskId, 'resume.ci-pending');
           return this.deps.tasks.wait(taskId, cause.code);
@@ -299,7 +305,7 @@ export class HarnessWorkflow {
           config.pull_request.protected_paths,
         );
         await this.deps.git.assertIntegrationUnchanged(taskWorktree, outcome.reviewedTree);
-        return github.commitIntegration(taskId, titleFromRequirement(requirement));
+        return github.commitIntegration(taskId, `Integrate ${taskId}`);
       });
       const delivery = {
         branch: taskWorktree.integrationBranch,
@@ -314,7 +320,7 @@ export class HarnessWorkflow {
         return tasks.enterPhase(taskId, 'WAITING_HUMAN', { status: 'WAITING' });
       }
       tasks.enterPhase(taskId, 'PUSH');
-      await this.deps.telemetry.trace(taskId, 'PUSH', 'phase', {}, () => github.pushIntegration(taskId));
+      await this.deps.telemetry.trace(taskId, 'PUSH', 'phase', {}, () => github.pushIntegration(taskId, revision));
       tasks.recordMetadata(taskId, { delivery: { ...delivery, state: 'PUSHED' } });
       tasks.enterPhase(taskId, 'PR_CREATE');
       const pullRequest = await this.deps.telemetry.trace(taskId, 'PR_CREATE', 'phase', {}, () =>
@@ -322,7 +328,7 @@ export class HarnessWorkflow {
           taskId,
           branch: taskWorktree.integrationBranch,
           baseBranch: taskWorktree.baseRef,
-          title: titleFromRequirement(requirement),
+          title: `Implement ${taskId}`,
           body: pullRequestBody(taskId, plan, outcome.quality, outcome.review),
         }));
       tasks.recordMetadata(taskId, {
@@ -337,6 +343,10 @@ export class HarnessWorkflow {
       if (current.status === 'ABORTED') {
         this.deps.log.append(taskId, 'workflow.aborted');
         return current;
+      }
+      if (isDispatcherError(cause) && cause.code === 'PRIVACY_BLOCKED') {
+        this.deps.log.append(taskId, 'privacy.blocked', { reason: cause.message });
+        return tasks.block(taskId, cause.code);
       }
       if (code === 'AGENT_BLOCKED') return tasks.block(taskId, code);
       if (code === 'BUDGET_EXCEEDED') return tasks.block(taskId, code, true);
@@ -534,7 +544,7 @@ function singleTaskPlan(requirement: string, risk: JevRouteDecision['risk']): Ar
     summary: 'Direct implementation route.',
     risks: [],
     testStrategy: ['Run configured deterministic quality commands.'],
-    tasks: [{ id: 'T1', title: titleFromRequirement(requirement), description: requirement.slice(0, 8_000), dependencies: [], worker: 'codex', files: [], risk }],
+    tasks: [{ id: 'T1', title: 'Implement requested changes', description: requirement.slice(0, 8_000), dependencies: [], worker: 'codex', files: [], risk }],
   };
 }
 
@@ -548,10 +558,6 @@ function redactDirectTask<T extends { title: string; description: string }>(task
     title: 'Direct implementation task',
     description: 'Direct task instructions were delivered to the agent and are not persisted.',
   };
-}
-
-function titleFromRequirement(requirement: string): string {
-  return requirement.trim().split(/\r?\n/, 1)[0]!.slice(0, 100);
 }
 
 function minutes(value: number): number {

@@ -1,31 +1,57 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ProcessOutcome } from '../../src/process/process-runner.js';
 import { GitHubManager } from '../../src/harness/github-manager.js';
+import { mockPrivacyReviewer } from './privacy-fixture.js';
+
+mockPrivacyReviewer();
 
 const ok = (stdout = ''): ProcessOutcome => ({ exitCode: 0, stdout, stderr: '', timedOut: false, durationMs: 1 });
 
 describe('GitHubManager', () => {
   it('commits, pushes, creates a PR, and reads structured PR data', async () => {
+    const tip = 'a'.repeat(40);
+    const identity = 'Fixture <fixture@example.invalid> 123456 +0000';
     const execute = vi.fn()
       .mockResolvedValueOnce(ok('ai/TASK-001/integration\n'))
       .mockResolvedValueOnce(ok(' M src/a.ts\n'))
       .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok('/repo/.git'))
+      .mockResolvedValueOnce(ok('ai/TASK-001/integration'))
+      .mockResolvedValueOnce(ok(identity))
+      .mockResolvedValueOnce(ok(identity))
       .mockResolvedValueOnce(ok())
-      .mockResolvedValueOnce(ok('abc123\n'))
+      .mockResolvedValueOnce(ok('ai/TASK-001/integration'))
+      .mockResolvedValueOnce(ok(identity))
+      .mockResolvedValueOnce(ok(identity))
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok(tip))
       .mockResolvedValueOnce(ok('ai/TASK-001/integration\n'))
+      .mockResolvedValueOnce(ok(tip))
+      .mockResolvedValueOnce(ok('https://example.invalid/repo.git'))
+      .mockResolvedValueOnce(ok('/repo/.git'))
+      .mockResolvedValueOnce(ok('false'))
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok([tip, 'Fixture', 'fixture@example.invalid', 'Fixture', 'fixture@example.invalid', 'Fix login', ''].join('\0')))
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok('https://example.invalid/repo.git'))
+      .mockResolvedValueOnce(ok(tip))
+      .mockResolvedValueOnce(ok('ai/TASK-001/integration'))
       .mockResolvedValueOnce(ok('pushed'))
+      .mockResolvedValueOnce(ok())
+      .mockResolvedValueOnce(ok('/repo/.git'))
       .mockResolvedValueOnce(ok())
       .mockResolvedValueOnce(ok('https://github.test/pr/7'))
       .mockResolvedValueOnce(ok(JSON.stringify({ number: 7, url: 'https://github.test/pr/7', state: 'OPEN', headRefName: 'ai/TASK-001/integration', baseRefName: 'main', headRefOid: 'abc123' })));
     const manager = new GitHubManager('C:/repo', execute);
 
-    expect(await manager.commitIntegration('TASK-001', 'Fix login')).toBe('abc123');
+    expect(await manager.commitIntegration('TASK-001', 'Fix login')).toBe(tip);
     expect(await manager.pushIntegration('TASK-001')).toBe('pushed');
     const pr = await manager.createPullRequest({
       taskId: 'TASK-001', branch: 'ai/TASK-001/integration', baseBranch: 'main', title: 'Fix login', body: 'Verified.',
     });
     expect(pr.number).toBe(7);
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ file: 'git', args: ['push', '--set-upstream', 'origin', 'ai/TASK-001/integration'] }));
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ file: 'git', args: ['push', '--no-follow-tags', 'origin', tip + ':refs/heads/ai/TASK-001/integration'] }));
     expect(execute).toHaveBeenCalledWith(expect.objectContaining({ file: 'gh', args: expect.arrayContaining(['pr', 'create', 'feat: Fix login']) }));
   });
 
