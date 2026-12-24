@@ -16,6 +16,8 @@ interface OllamaTagsResponse {
   models?: Array<{
     name: string;
     digest?: string;
+    remote_model?: string;
+    remote_host?: string;
     size?: number;
     details?: {
       family?: string;
@@ -68,12 +70,22 @@ export class OllamaRuntimeAdapter implements LocalRuntimeAdapter {
       runtime: 'ollama' as const,
       name: m.name,
       digest: m.digest,
+      ...(m.remote_model || m.remote_host ? { remote: true } : {}),
       family: m.details?.family,
       parameterSize: m.details?.parameter_size,
       quantizationLevel: m.details?.quantization_level,
       contextLength: m.details?.context_length,
       sizeBytes: m.size,
     }));
+  }
+
+  /** Ollama's manifest digest changes with the system prompt or parameters, but
+   * the FROM blobs of /api/show are the weight files themselves. */
+  async weightHashes(host: string, model: string, opts: { timeoutMs?: number } = {}): Promise<string[] | undefined> {
+    const result = await localFetch(host, '/api/show', { method: 'POST', timeoutMs: opts.timeoutMs ?? 5_000, body: { model } });
+    const body = result.json as { modelfile?: string; remote_model?: string; remote_host?: string } | undefined;
+    if (!result.ok || !body?.modelfile || body.remote_model || body.remote_host) return undefined;
+    return [...body.modelfile.matchAll(/^FROM .*sha256-([0-9a-f]{64})/gm)].map((match) => match[1]!);
   }
 
   async generate(request: LocalGenerationRequest): Promise<LocalGenerationResult> {

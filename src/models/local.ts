@@ -118,6 +118,8 @@ export interface LocalModelInfo {
   runtime: LocalRuntimeKind;
   name: string;
   digest?: string;
+  /** Served by an upstream host, so nothing local says which weights answer. */
+  remote?: boolean;
   family?: string;
   parameterSize?: string;
   quantizationLevel?: string;
@@ -188,6 +190,8 @@ export interface LocalGenerationResult {
 
 /** Runtime-neutral contract shared by Ollama, llama.cpp, OpenAI-compatible, and future local backends. */
 export interface LocalRuntimeAdapter {
+  /** Hashes of the weight files behind a model; undefined or empty if unknown. */
+  weightHashes?(host: string, model: string, opts?: { timeoutMs?: number }): Promise<string[] | undefined>;
   readonly kind: LocalRuntimeKind;
   detect(host: string, opts?: { timeoutMs?: number }): Promise<LocalRuntimeStatus>;
   listModels(host: string, opts?: { timeoutMs?: number }): Promise<LocalModelInfo[]>;

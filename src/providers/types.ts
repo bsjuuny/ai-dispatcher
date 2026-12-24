@@ -27,6 +27,16 @@ export interface ProviderCommandPlan {
   metadata?: Record<string, unknown>;
 }
 
+/** Which model actually answers for a provider. Two local providers count as
+ * different models only if name, weights and lineage all differ. */
+export interface ModelIdentity {
+  name: string;
+  /** Hashes of the weight files, shared by aliases and re-configured variants. */
+  weights: string[];
+  /** Architecture family and size, shared by quantizations of one model. */
+  lineage: string;
+}
+
 /**
  * Every provider-specific decision (CLI flags, output parsing, auth check) lives
  * behind this interface. Dispatcher Core (routing/task/validation/review) never
@@ -41,6 +51,10 @@ export interface AIProvider {
   readonly dataResidency?: ProviderDataResidency;
 
   capabilities(): ProviderCapability[];
+
+  /** Local providers only. Returns undefined when the runtime cannot prove which
+   * weights answer, and callers must then not treat it as an independent model. */
+  modelIdentity?(opts?: { timeoutMs?: number }): Promise<ModelIdentity | undefined>;
 
   checkHealth(opts?: { timeoutMs?: number }): Promise<ProviderHealth>;
 
@@ -81,7 +95,7 @@ export class ProviderRegistry {
     const provider = this.providers.get(id);
     if (!provider) {
       // A `local-<name>` id specifically means "this profile isn't configured (or
-      // its runtime is disabled in config.local.runtimes)" - createLocalProviders()
+      // its runtime is disabled in the local runtimes config)" - createLocalProviders()
       // silently skips those, so distinguish that case from a genuinely unknown/
       // mistyped cloud provider id (NO_AVAILABLE_PROVIDER), which is a different
       // problem with a different fix (enable the runtime / add the profile, vs.

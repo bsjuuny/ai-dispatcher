@@ -440,6 +440,8 @@ validation:
 
 검증을 통과하면 diff가 독립 리뷰어에게 전달됩니다 — 기본값은 이번 변경을 구현하지 *않은* provider입니다. 리뷰어에게는 정확성, 요구사항 준수, 회귀, 보안, 동시성, null 처리, 오류 처리, 리소스 누수, 성능, 유지보수성, 테스트 커버리지, 무관한 변경, 아키텍처 일관성을 확인하고 fenced JSON verdict로 답하도록 요청합니다. `request_changes`/`critical` 판정이 나오면 fix→재검증→재리뷰 사이클이 한 번 더 도는데, `review.maxReviewCycles`(기본 2)로 제한됩니다. 큰 patch는 약 200KB씩 나눠 최대 `review.maxDiffParts`(기본 5)회 리뷰합니다. 그보다 크거나 읽지 못한 변경이 있으면 리뷰 미완료로 `FAILED_REVIEW`가 됩니다.
 
+로컬 모델끼리는 provider ID가 달라도 그것만으로 독립 리뷰가 아닙니다. Ollama가 두 모델을 모두 식별하고, 모델 이름·가중치 파일(`/api/show`의 `FROM` blob, 별칭과 `ollama create` 변형이 걸러짐)·계열/파라미터 크기(양자화만 다른 모델이 걸러짐)가 모두 달라야 독립으로 인정합니다. llama.cpp, OpenAI 호환 런타임, Ollama 클라우드 모델은 실제로 어떤 모델이 응답하는지 확인할 수 없어, 로컬에서 구현한 변경을 이들이 리뷰하면 `independentReview: false`로 기록됩니다. 계열과 파라미터 크기가 같은 서로 다른 모델은 안전하게 같은 모델로 봅니다.
+
 `Ready`(installed + authenticated + reachable) 상태인 provider가 하나뿐이면, 막혀서 멈추는 대신 스스로 리뷰합니다 — 다만 결과와 history에 `independentReview: false`가 기록되며, 독립 검수인 것처럼 조용히 위장하지 않습니다.
 
 리뷰어의 말과 검증 결과가 어긋날 때는 다수결이 아니라 증거로 판단합니다(어차피 한 사이클에 활성 리뷰어는 항상 하나뿐이기도 합니다): `review/conflict-resolver.ts`가 최신 `ValidationResult`를 확인해서 계속 남아있는 finding을 경고로 받아들일지 사용자에게 에스컬레이션할지 결정합니다.

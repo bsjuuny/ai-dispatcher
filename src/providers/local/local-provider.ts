@@ -9,7 +9,7 @@ import {
   type LocalRuntimeAdapter,
 } from '../../models/local.js';
 import { DispatcherError } from '../../models/error.js';
-import type { AIProvider, ProviderCommandPlan, ProviderRunOptions } from '../types.js';
+import type { AIProvider, ModelIdentity, ProviderCommandPlan, ProviderRunOptions } from '../types.js';
 import { buildLocalPrompt } from './local-prompt-builder.js';
 import { runLocalCodingAgent } from './local-coding-agent.js';
 
@@ -82,6 +82,20 @@ export class LocalProvider implements AIProvider {
       : this.coding.enabled
         ? AGENTIC_CAPABILITIES
         : TEXT_CAPABILITIES;
+  }
+
+  async modelIdentity(opts: { timeoutMs?: number } = {}): Promise<ModelIdentity | undefined> {
+    try {
+      const expected = normalizeModelName(this.profile.model);
+      const models = await this.runtime.listModels(this.host, opts);
+      const model = models.find((candidate) => normalizeModelName(candidate.name) === expected);
+      if (!model?.family || !model.parameterSize || model.remote) return undefined;
+      const weights = await this.runtime.weightHashes?.(this.host, model.name, opts);
+      if (!weights?.length) return undefined;
+      return { name: expected, weights, lineage: `${model.family}/${model.parameterSize}` };
+    } catch {
+      return undefined;
+    }
   }
 
   async checkHealth(opts: { timeoutMs?: number } = {}): Promise<ProviderHealth> {

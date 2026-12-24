@@ -526,6 +526,8 @@ Once validation passes, the diff goes to an independent reviewer — by default,
 
 A large patch is reviewed in parts of about 200 KB, up to `review.maxDiffParts` (default 5); beyond that, or if some changed content cannot be read, the review is incomplete and the run is `FAILED_REVIEW`.
 
+A second provider id is not enough between local models: two local providers count as independent only when Ollama identifies both and the model name, the weight files (`FROM` blobs of `/api/show`, so aliases and `ollama create` variants match) and the family/parameter size (so quantizations match) all differ. llama.cpp, OpenAI-compatible runtimes and Ollama cloud models cannot prove which weights answer, so a local review by them of a local change is recorded as `independentReview: false`. Different models that share a family and parameter size are treated as the same, on the safe side.
+
 If only one provider is `Ready` (installed + authenticated + reachable), the dispatcher self-reviews rather than blocking — but `independentReview: false` is recorded on the result and in history, never silently presented as an independent check.
 
 Disagreement between what a reviewer says and what validation shows is resolved by evidence, not majority vote (there's only ever one active reviewer per cycle anyway): `review/conflict-resolver.ts` checks the latest `ValidationResult` before deciding whether a persisting finding gets accepted as a warning or escalated to the user.

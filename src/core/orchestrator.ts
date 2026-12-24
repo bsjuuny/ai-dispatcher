@@ -536,8 +536,7 @@ export class Orchestrator {
     task.status = transition(task.status, 'reviewing', { taskId: task.id });
     await audit.record(task.id, 'review.started', {});
 
-    const reviewerId = await this.pickReviewer(implementerId);
-    const independentReview = reviewerId !== implementerId;
+    const { reviewerId, independentReview } = await this.pickReviewer(implementerId);
 
     let review: ReviewResult | undefined;
     let cycle = 0;
@@ -627,9 +626,12 @@ export class Orchestrator {
    * cloud (Claude/Codex) provider is preferred over a local one. Invalid structured
    * review output is fail-closed in review-schema.ts; a local reviewer is still
    * picked over pure self-review when it is the only ready non-implementer option.
+   * A different provider id is not enough to call the review independent - see
+   * isIndependentModel(); a verifiably different model is preferred.
    */
-  private async pickReviewer(implementerId: ProviderId): Promise<ProviderId> {
-    if (!this.deps.config.review.preferIndependentReviewer) return implementerId;
+  private async pickReviewer(implementerId: ProviderId): Promise<{ reviewerId: ProviderId; independentReview: boolean }> {
+    const selfReview = { reviewerId: implementerId, independentReview: false };
+    if (!this.deps.config.review.preferIndependentReviewer) return selfReview;
     const candidates = await Promise.all(
       this.deps.providers.list()
         .filter((provider) =>
@@ -641,7 +643,31 @@ export class Orchestrator {
     );
     const ready = candidates.filter((candidate) => candidate.health.ready && !candidate.health.rateLimited);
     const cloudReviewer = ready.find((candidate) => candidate.provider.dataResidency !== 'local');
-    return cloudReviewer?.provider.id ?? ready[0]?.provider.id ?? implementerId;
+    if (cloudReviewer) {
+      const reviewerId = cloudReviewer.provider.id;
+      return { reviewerId, independentReview: await this.isIndependentModel(implementerId, reviewerId) };
+    }
+    for (const { provider } of ready) {
+      if (await this.isIndependentModel(implementerId, provider.id)) {
+        return { reviewerId: provider.id, independentReview: true };
+      }
+    }
+    return ready[0] ? { reviewerId: ready[0].provider.id, independentReview: false } : selfReview;
+  }
+
+  /**
+   * Two local providers can be two profiles, aliases or variants of one model,
+   * so they count as independent only when both can identify their model and
+   * name, weights and lineage all differ. A cloud/local or cloud/cloud pair is
+   * independent by provider.
+   */
+  private async isIndependentModel(implementerId: ProviderId, reviewerId: ProviderId): Promise<boolean> {
+    const implementer = this.deps.providers.get(implementerId);
+    const reviewer = this.deps.providers.get(reviewerId);
+    if (implementer.dataResidency !== 'local' || reviewer.dataResidency !== 'local') return true;
+    const [a, b] = await Promise.all([implementer.modelIdentity?.(), reviewer.modelIdentity?.()]);
+    if (!a || !b) return false;
+    return a.name !== b.name && a.lineage !== b.lineage && !a.weights.some((hash) => b.weights.includes(hash));
   }
 
   /**
