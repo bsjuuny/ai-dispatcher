@@ -75,8 +75,9 @@ export type PrivacyReport = {
   omittedFindings: number;
 };
 
+// sk 키는 앞 글자가 영문자·숫자가 아닐 때만 잡는다. 'risk-…', 'task-…' 같은 긴 주소·식별자를 키로 보지 않기 위해서다.
 const blocked: Array<[string, RegExp]> = [
-  ['credential', /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[A-Z0-9]{16}|sk-[\w-]{20,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|https?:\/\/[^/\s@]{1,128}:[^/\s@]{1,128}@)/],
+  ['credential', /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[A-Z0-9]{16}|(?<![A-Za-z0-9])sk(?:-[\w-]{20,}|_(?:live|test)_\w{16,}|_[A-Za-z0-9]{32,})|gh[pousr]_\w{20,}|github_pat_\w{20,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|https?:\/\/[^/\s@]{1,128}:[^/\s@]{1,128}@)/],
   ['credential', /\bauthorization["']?\s*:\s*["']?bearer\s+[a-z0-9._~-]{8,}/i],
   ['phone', /(?:^|[^\d])(?:\+82[- ]?1|01)[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)/],
   ['identity', /(?:^|\D)\d{6}-[1-4]\d{6}(?!\d)|(?:사번|직원번호|employee[_ -]?id)\s*["']?\s*[:=]\s*["']?[\w-]{4,}/i],

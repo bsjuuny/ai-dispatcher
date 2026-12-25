@@ -176,6 +176,20 @@ it('separates credentials from environment references, identifiers, Git URLs and
   expect(clean.report.findings[0]?.category).toBe('email');
 });
 
+it('flags secret keys that start with sk but not words that merely contain it', () => {
+  const policy = { profile: 'personal' as const, blockedTerms: [], workEmailDomains: [], pushTargets: [], reviewedBlobs: [] };
+  const scan = new PrivacyScan(policy);
+  const hyphen = 'sk' + '-' + 'x'.repeat(24);
+  scan.text([hyphen, 'key: "' + 'sk' + '-proj-' + 'a1'.repeat(12) + '"', 'Bearer=' + hyphen,
+    'sk' + '_live_' + 'b2'.repeat(12), 'sk' + '_test_' + 'c3'.repeat(12), 'sk' + '_' + 'd4'.repeat(24)].join('\n'), 'config');
+  expect(scan.report.findings.map(f => f.category)).toEqual(Array(6).fill('credential'));
+  const clean = new PrivacyScan(policy);
+  clean.text(['case_study_url: "/project/automation/risk' + '-alert-bot-location-based-weather-disaster-notifications/"',
+    'slug: task' + '-queue-worker-retry-and-backoff-settings', 'id: disk' + '_usage_report_monthly_summary_export_v2',
+    'mask' + '_live_region_overlay_segments_0001', 'sk' + '-short', 'sk' + '_test_short'].join('\n'), 'file');
+  expect(clean.report.findings).toEqual([]);
+});
+
 it('uses the actual remote branch tip and requests a fetch if that commit is missing locally', async () => {
   const { root, gate, git, write } = fixture();
   const target = join(root, 'other');
