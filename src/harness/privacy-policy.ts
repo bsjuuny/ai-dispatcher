@@ -81,14 +81,30 @@ const blocked: Array<[string, RegExp]> = [
   ['credential', /\bauthorization["']?\s*:\s*["']?bearer\s+[a-z0-9._~-]{8,}/i],
   ['phone', /(?:^|[^\d])(?:\+82[- ]?1|01)[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)/],
   ['identity', /(?:^|\D)\d{6}-[1-4]\d{6}(?!\d)|(?:사번|직원번호|employee[_ -]?id)\s*["']?\s*[:=]\s*["']?[\w-]{4,}/i],
-  ['transcript', /["']role["']\s*:\s*["'](?:user|assistant|system)["'].{0,1024}["']content["']\s*:/i],
 ];
 const review: Array<[string, RegExp]> = [
   ['local-path', /(?:[A-Z]:[\\/]+Users[\\/]+|\/(?:home|Users)\/)[^\\/\s"']+|\b[A-Z]:[\\/](?![\\/])[\w.-]+[\\/]+/i],
   ['internal-host', /\b(?:(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}|[\w.-]+\.(?:internal|corp|local))\b/i],
   ['usage-record', /["'](?:input_tokens|output_tokens|total_cost_usd|remaining_quota)["']\s*:\s*\d/i],
-  ['prompt-record', /["'](?:system_?prompt|user_?prompt|prompt|messages)["']\s*:\s*(?:["']|\[)/i],
+  // 값이 빈 문자열·빈 배열이면 기록이 아니다. 테스트의 초깃값(`"prompt": ""`)을 잡지 않기 위해서다.
+  ['prompt-record', /["'](?:system_?prompt|user_?prompt|prompt|messages)["']\s*:\s*(?:(["'])(?!\1)|\[(?!\s*\]))/i],
 ];
+
+// 대화 기록은 content 값이 글자 그대로 적힌 줄만 잡는다. 값이 변수나 호출로 시작하면 API 요청을 만드는 코드이고
+// 대화 원문은 그 줄에 없다. f"…" 같은 접두사 붙은 문자열은 글자 그대로 적힌 값으로 본다.
+const transcriptRole = /["']role["']\s*:\s*["'](?:user|assistant|system)["']/gi;
+const transcriptContent = /["']content["']\s*:\s*/gi;
+function hasTranscript(line: string): boolean {
+  for (const role of line.matchAll(transcriptRole)) {
+    const after = line.slice(role.index + role[0].length);
+    for (const content of after.matchAll(transcriptContent)) {
+      if (content.index > 1024) break;
+      const value = after.slice(content.index + content[0].length);
+      if (!/^(?![a-z]{1,3}["'`])[a-z_$]/i.test(value)) return true;
+    }
+  }
+  return false;
+}
 
 function normalize(value: string): string {
   return value.normalize('NFKC').toLowerCase();
@@ -159,6 +175,7 @@ export class PrivacyScan {
       const risk = assignmentRisk(line, source || /^\s*(?:export\s+)?(?:const|let|var)\s/.test(line));
       if (risk) this.flag(risk, where);
       for (const [category, pattern] of blocked) if (pattern.test(line)) this.flag(category, where);
+      if (hasTranscript(line)) this.flag('transcript', where);
       if (!reviewed) for (const [category, pattern] of review) if (pattern.test(line)) this.flag(category, where, 'REVIEW');
     }
   }
