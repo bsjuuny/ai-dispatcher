@@ -190,6 +190,34 @@ it('flags secret keys that start with sk but not words that merely contain it', 
   expect(clean.report.findings).toEqual([]);
 });
 
+it('flags written-out conversation and prompt records but not code that only passes them along', () => {
+  const policy = { profile: 'personal' as const, blockedTerms: [], workEmailDomains: [], pushTargets: [], reviewedBlobs: [] };
+  // 검사기가 이 파일을 대화 기록으로 보지 않도록 낱말을 쪼개 조립한다.
+  const role = (name: string) => '"ro' + 'le": "' + name + '", ';
+  const content = (value: string) => '"con' + 'tent": ' + value;
+  const key = (name: string, value: string) => '"' + name + '": ' + value;
+  const scan = new PrivacyScan(policy);
+  scan.text(['{' + role('user') + content('"written out question"}'),
+    "{'ro" + "le': 'assistant', 'con" + "tent': 'written out answer'}",
+    '{' + role('user') + content('[{"type": "text"}]}'),
+    '{' + role('user') + content('f"Summarize: {text}"}'),
+    '[{' + role('system') + content('SYSTEM},') + ' {' + role('user') + content('"written out question"}]'),
+    '{' + role('user') + content('')].join('\n'), 'file', false, true);
+  expect(scan.report.findings.map(f => f.category)).toEqual(Array(6).fill('transcript'));
+  const records = new PrivacyScan(policy);
+  records.text(['{' + key('pro' + 'mpt', '"Write a summary"}'), '{' + key('mess' + 'ages', '[{'), '{' + key('mess' + 'ages', '['),
+    '{' + key('system_pro' + 'mpt', "'You are'}")].join('\n'), 'file');
+  expect(records.report.findings.map(f => f.category)).toEqual(Array(4).fill('prompt-record'));
+  const clean = new PrivacyScan(policy);
+  clean.text(['        mess' + 'ages=[{' + role('user') + content('prompt}],'),
+    '{' + role('user') + content('build_prompt(topic)}'), '{ ' + role('system') + content('this.system },'),
+    '{' + role('user') + content('await render(item)}'), '{' + role('user') + content('parts[0]}'),
+    '{' + role('assistant') + content('null}'),
+    '    calls = {"llm": 0, ' + key('pro' + 'mpt', '""}'), 'state = {' + key('mess' + 'ages', '[]}'),
+    'body = {' + key('pro' + 'mpt', 'prompt}')].join('\n'), 'file', false, true);
+  expect(clean.report.findings).toEqual([]);
+});
+
 it('uses the actual remote branch tip and requests a fetch if that commit is missing locally', async () => {
   const { root, gate, git, write } = fixture();
   const target = join(root, 'other');
