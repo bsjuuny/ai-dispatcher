@@ -96,10 +96,14 @@ const transcriptRole = /["']role["']\s*:\s*["'](?:user|assistant|system)["']/gi;
 const transcriptContent = /["']content["']\s*:\s*/gi;
 function hasTranscript(line: string): boolean {
   for (const role of line.matchAll(transcriptRole)) {
-    const after = line.slice(role.index + role[0].length);
+    const start = role.index + role[0].length;
+    // role 뒤 1024자 안의 content 만 본다. 범위를 자르지 않으면 role 이 많은 한 줄짜리 파일에서 줄 끝까지 매번 다시 훑는다.
+    const after = line.slice(start, start + 1100);
     for (const content of after.matchAll(transcriptContent)) {
       if (content.index > 1024) break;
       const value = after.slice(content.index + content[0].length);
+      // 빈 문자열·빈 배열에는 원문이 없다. 응답을 이어 붙이려고 두는 초깃값이다. """ 로 시작하면 글이 이어지므로 잡는다.
+      if (/^(?:(["'])\1(?!\1)|\[\s*\])/.test(value)) continue;
       if (!/^(?![a-z]{1,3}["'`])[a-z_$]/i.test(value)) return true;
     }
   }

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PrivacyGate } from '../../src/harness/privacy-gate.js';
 import { installPrivacyHooks, parseUpdates } from '../../src/harness/privacy-cli.js';
 import { GitHubManager } from '../../src/harness/github-manager.js';
@@ -12,6 +12,17 @@ import { localFetch } from '../../src/providers/local/local-http-client.js';
 import { fixtureResponse, mockPrivacyReviewer, reply } from './privacy-fixture.js';
 
 mockPrivacyReviewer();
+
+// 개발 PC의 전역·시스템 Git 설정(core.hooksPath, init.templateDir, 서명)이 임시 저장소에 섞이지 않게 한다.
+// 전역 훅 경로가 있으면 훅 설치가 그 이유로 먼저 거절되어, 기존 훅을 지키는 검사까지 가지 못한다.
+const gitHome = mkdtempSync(join(tmpdir(), 'dispatcher-gitconfig-'));
+const emptyGitConfig = join(gitHome, 'config');
+writeFileSync(emptyGitConfig, '');
+beforeEach(() => {
+  vi.stubEnv('GIT_CONFIG_GLOBAL', emptyGitConfig);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+});
+afterAll(() => rmSync(gitHome, { recursive: true, force: true }));
 
 const roots: string[] = [];
 const contact = ['fake', 'company.example'].join('@');
@@ -202,8 +213,8 @@ it('flags written-out conversation and prompt records but not code that only pas
     '{' + role('user') + content('[{"type": "text"}]}'),
     '{' + role('user') + content('f"Summarize: {text}"}'),
     '[{' + role('system') + content('SYSTEM},') + ' {' + role('user') + content('"written out question"}]'),
-    '{' + role('user') + content('')].join('\n'), 'file', false, true);
-  expect(scan.report.findings.map(f => f.category)).toEqual(Array(6).fill('transcript'));
+    '{' + role('user') + content(''), '{' + role('system') + content('"""You are')].join('\n'), 'file', false, true);
+  expect(scan.report.findings.map(f => f.category)).toEqual(Array(7).fill('transcript'));
   const records = new PrivacyScan(policy);
   records.text(['{' + key('pro' + 'mpt', '"Write a summary"}'), '{' + key('mess' + 'ages', '[{'), '{' + key('mess' + 'ages', '['),
     '{' + key('system_pro' + 'mpt', "'You are'}")].join('\n'), 'file');
@@ -213,9 +224,19 @@ it('flags written-out conversation and prompt records but not code that only pas
     '{' + role('user') + content('build_prompt(topic)}'), '{ ' + role('system') + content('this.system },'),
     '{' + role('user') + content('await render(item)}'), '{' + role('user') + content('parts[0]}'),
     '{' + role('assistant') + content('null}'),
+    'reply = {' + role('assistant') + content('""}'), "reply = {'ro" + "le': 'assistant', 'con" + "tent': ''}",
+    '{' + role('user') + content('[]}'),
     '    calls = {"llm": 0, ' + key('pro' + 'mpt', '""}'), 'state = {' + key('mess' + 'ages', '[]}'),
     'body = {' + key('pro' + 'mpt', 'prompt}')].join('\n'), 'file', false, true);
   expect(clean.report.findings).toEqual([]);
+});
+
+it('checks a long single line with many roles in bounded time', () => {
+  const scan = new PrivacyScan({ profile: 'personal', blockedTerms: [], workEmailDomains: [], pushTargets: [], reviewedBlobs: [] });
+  const started = performance.now();
+  scan.text(('{"ro' + 'le":"user","parts":1},').repeat(32000), 'file');
+  expect(scan.report.findings).toEqual([]);
+  expect(performance.now() - started).toBeLessThan(5000);
 });
 
 it('uses the actual remote branch tip and requests a fetch if that commit is missing locally', async () => {
@@ -253,6 +274,32 @@ it('does not overwrite existing hooks or install a partial set on conflict', asy
   await expect(installPrivacyHooks(root, join(root, 'fake.js'))).rejects.toThrow(/Existing/);
   expect(readFileSync(join(root, '.git/hooks/pre-push'), 'utf8')).toBe('owned');
   expect(existsSync(join(root, '.git/hooks/pre-commit'))).toBe(false);
+});
+
+it('refuses to install when a hooks path is set in global or repository settings and writes nothing', async () => {
+  const { root, git, write } = fixture();
+  write('fake.js', '');
+  const shared = join(root, 'shared-hooks');
+  const globalConfig = join(root, 'global.gitconfig');
+  git('config', '--file', globalConfig, 'core.hooksPath', shared);
+  vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+  await expect(installPrivacyHooks(root, join(root, 'fake.js'))).rejects.toThrow(/Custom hooks path/);
+  vi.stubEnv('GIT_CONFIG_GLOBAL', emptyGitConfig);
+  git('config', 'core.hooksPath', 'shared-hooks');
+  await expect(installPrivacyHooks(root, join(root, 'fake.js'))).rejects.toThrow(/Custom hooks path/);
+  expect(existsSync(shared)).toBe(false);
+  expect(existsSync(join(root, '.git/hooks/pre-commit'))).toBe(false);
+});
+
+it('installs the full hook set into a clean repository and refuses to replace it afterwards', async () => {
+  const { root, write } = fixture();
+  write('fake.js', '');
+  await installPrivacyHooks(root, join(root, 'fake.js'));
+  const names = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'];
+  const installed = names.map(name => readFileSync(join(root, '.git/hooks', name), 'utf8'));
+  for (const script of installed) expect(script).toMatch(/^#!\/bin\/sh\nexec '[^\n]+' privacy \S/);
+  await expect(installPrivacyHooks(root, join(root, 'fake.js'))).rejects.toThrow(/Existing/);
+  expect(names.map(name => readFileSync(join(root, '.git/hooks', name), 'utf8'))).toEqual(installed);
 });
 
 it('never forwards blocked data, even to a local AI', async () => {
