@@ -16,6 +16,8 @@ export interface ProcessPlan {
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  /** false: the child gets `env` only, not this process's variables. */
+  extendEnv?: boolean;
   timeoutMs: number;
   idleTimeoutMs?: number;
   stdinContent?: string;
@@ -50,10 +52,20 @@ export interface ManagedProcess {
   stop(): Promise<void>;
 }
 
+/**
+ * Windows looks for a program in the working directory before PATH, so a file in a
+ * worktree named like `git` or `pnpm` would run instead. This stops that here and in
+ * child shells, which inherit it.
+ */
+function ignoreWorkingDirectoryExecutables(): void {
+  if (process.platform === 'win32') process.env['NoDefaultCurrentDirectoryInExePath'] = '1';
+}
+
 /** Starts a deliberately long-running, argv-only process while preserving the
  * repository's single process-spawn chokepoint. Used for local model servers. */
 export function startManagedProcess(plan: Pick<ProcessPlan, 'file' | 'args' | 'cwd' | 'env'>): ManagedProcess {
   assertArgvIsStringArray(plan.args);
+  ignoreWorkingDirectoryExecutables();
   const startedAt = Date.now();
   const subprocess = execa(plan.file, plan.args, {
     cwd: plan.cwd,
@@ -110,6 +122,7 @@ export function startManagedProcess(plan: Pick<ProcessPlan, 'file' | 'args' | 'c
 
 export async function runProcess(plan: ProcessPlan): Promise<ProcessOutcome> {
   assertArgvIsStringArray(plan.args);
+  ignoreWorkingDirectoryExecutables();
   const startedAt = Date.now();
   let hardTimer: NodeJS.Timeout | undefined;
   let idleTimer: NodeJS.Timeout | undefined;
@@ -124,6 +137,7 @@ export async function runProcess(plan: ProcessPlan): Promise<ProcessOutcome> {
     const subprocess = execa(plan.file, plan.args, {
       cwd: plan.cwd,
       env: plan.env,
+      extendEnv: plan.extendEnv ?? true,
       shell: false,
       input: plan.stdinContent,
       cancelSignal: plan.signal,

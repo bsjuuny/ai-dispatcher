@@ -5,6 +5,7 @@ import type { DispatcherTask } from '../../models/task.js';
 import type { TaskContext } from '../../models/context.js';
 import type { ProviderCommandPlan, ProviderRunOptions } from '../types.js';
 import { renderTaskPrompt } from '../prompt-renderer.js';
+import { maskOutbound } from '../../logging/outbound.js';
 
 /**
  * Pure function: plain data in, argv array out (see claude/command-builder.ts for
@@ -44,7 +45,7 @@ export function buildCodexCommand(
     args,
     cwd: task.workingDirectory,
     timeoutMs: opts.timeoutMs,
-    stdinContent: renderTaskPrompt(task, context),
+    stdinContent: maskOutbound(renderTaskPrompt(task, context)),
     metadata: { outputLastMessagePath },
   };
 }

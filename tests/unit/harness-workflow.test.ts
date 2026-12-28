@@ -286,7 +286,7 @@ function agentResult(request: HarnessAgentRequest, output: string): HarnessAgent
   return { name: request.name, state: 'done', output, workspaceId: 'workspace', paneId: 'pane' };
 }
 
-function reviewedWorkflow(runtime: AgentRuntime) {
+function reviewedWorkflow(runtime: AgentRuntime, routeOverrides: { needReviewer?: boolean } = {}, review?: { force_on_sensitive_change: 'off' | 'warn' | 'enforce' }) {
   const root = mkdtempSync(join(tmpdir(), 'harness-review-'));
   roots.push(root);
   const repo = join(root, 'repo');
@@ -303,9 +303,10 @@ function reviewedWorkflow(runtime: AgentRuntime) {
     git: { base_branch: 'master', worktree_directory: worktrees },
     pull_request: { auto_create: false, auto_merge: false },
     quality: { test: [process.execPath, '-e', 'process.exit(0)'] },
+    ...(review ? { review } : {}),
   });
   const state = new HistoryRepository(openDatabase(':memory:'));
-  const route = { complexity: 'normal', risk: 'medium', source: 'deterministic-fallback', needArchitect: false, needReviewer: true, needSpecialist: false, codexWorkers: 1, parallel: false } as const;
+  const route = { complexity: 'normal', risk: 'medium', source: 'deterministic-fallback', needArchitect: false, needReviewer: true, needSpecialist: false, codexWorkers: 1, parallel: false, ...routeOverrides } as const;
   const workflow = new HarnessWorkflow({
     projectRoot: repo,
     config,
@@ -324,6 +325,51 @@ function reviewedWorkflow(runtime: AgentRuntime) {
   });
   return { workflow, repo, worktrees, state };
 }
+
+describe('HarnessWorkflow sensitive change without a routed reviewer', () => {
+  // The default must call the reviewer exactly as often as before the setting existed: not at all here.
+  it.each([
+    ['default', undefined, 0, true],
+    ['warn', 'warn', 0, true],
+    ['enforce', 'enforce', 1, false],
+    ['off', 'off', 0, false],
+  ] as const)('%s', async (_label, mode, expectedReviews, warns) => {
+    let reviews = 0;
+    const { workflow, repo, state } = reviewedWorkflow({
+      run: async (request) => {
+        if (request.kind === 'codex') writeFileSync(join(request.workingDirectory, 'permissions.txt'), 'everyone\n');
+        else reviews += 1;
+        return { name: request.name, state: 'done', output: '{"verdict":"APPROVE","issues":[]}', workspaceId: 'w', paneId: 'p' };
+      },
+    }, { needReviewer: false }, mode && { force_on_sensitive_change: mode });
+    const result = await workflow.start('Tidy the list');
+    expect(result.phase).toBe('WAITING_HUMAN');
+    expect(reviews).toBe(expectedReviews);
+    const log = new HarnessTaskLog(repo).read(result.id);
+    expect(log.includes('review.missing-for-sensitive-change')).toBe(warns);
+    if (warns) {
+      expect(result.metadata['reviewWarning']).toContain('permissions.txt');
+      expect(result.metadata['review']).toMatchObject({ verdict: 'SKIPPED', warning: expect.stringContaining('WITHOUT REVIEW') });
+    } else {
+      expect(result.metadata['reviewWarning']).toBeNull();
+    }
+    state.close();
+  });
+});
+
+describe('HarnessWorkflow retry while the same request is running', () => {
+  it('refuses and leaves the task as it was', async () => {
+    const { workflow, repo, state } = reviewedWorkflow({ run: async () => { throw new Error('not expected'); } });
+    const tasks = new HarnessTaskManager(state, 2);
+    // Created outside the workflow, so only the other run holds the request lease.
+    const task = tasks.create('Tidy the list', repo);
+    tasks.fail(task.id, 'QUALITY_FAILED');
+    new WorkflowLeaseManager(repo).acquireRequest(task.requestHash!);
+    await expect(workflow.retry(task.id)).rejects.toMatchObject({ code: 'DUPLICATE_TASK' });
+    expect(tasks.get(task.id)).toMatchObject({ status: 'FAILED', retry: 0 });
+    state.close();
+  });
+});
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();

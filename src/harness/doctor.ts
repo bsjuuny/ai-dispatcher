@@ -2,6 +2,9 @@ import { runProcess } from '../process/process-runner.js';
 import { existsSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import type { HarnessConfig } from './config.js';
+import { loadUserTrust } from '../config/user-trust.js';
+import { isApproved } from '../safety/command-approval.js';
+import { DEFAULT_HERDR_EXECUTABLE, HARNESS_APPROVAL_SCOPE, harnessApprovalItems, resolveJevAccess } from './trust.js';
 
 export interface DoctorCheck {
   name: string;
@@ -12,13 +15,16 @@ export interface DoctorCheck {
 export async function runHarnessDoctor(projectRoot: string, config: HarnessConfig): Promise<DoctorCheck[]> {
   const checks: DoctorCheck[] = [{ name: 'Node', status: Number(process.versions.node.split('.')[0]) >= 22 ? 'PASS' : 'FAIL', detail: process.version }];
   checks.push(await commandCheck('Git', 'git', ['--version'], projectRoot));
-  checks.push(await commandCheck('Herdr', config.herdr.executable, ['--version'], projectRoot));
+  const approved = isApproved(projectRoot, HARNESS_APPROVAL_SCOPE, harnessApprovalItems(config, projectRoot));
+  checks.push({ name: 'Command approval', status: approved ? 'PASS' : 'WARN', detail: approved ? 'repository commands approved (or none)' : 'run `harness approve` before `harness run`' });
+  checks.push(await commandCheck('Herdr', approved ? config.herdr.executable : DEFAULT_HERDR_EXECUTABLE, ['--version'], projectRoot));
   checks.push(await commandCheck('Claude', 'claude', ['--version'], projectRoot));
   checks.push(await commandCheck('Codex', 'codex', ['--version'], projectRoot));
+  const access = resolveJevAccess(config.jev, loadUserTrust());
   checks.push({
     name: 'Jev API',
-    status: config.jev.enabled && process.env[config.jev.api_key_env] ? 'PASS' : 'WARN',
-    detail: config.jev.enabled && process.env[config.jev.api_key_env] ? `configured via ${config.jev.api_key_env}` : `not configured (${config.jev.api_key_env}); deterministic fallback will be used`,
+    status: access.apiKey ? 'PASS' : 'WARN',
+    detail: access.apiKey ? `configured via ${config.jev.api_key_env}` : access.rejected ?? `not configured (${config.jev.api_key_env}); deterministic fallback will be used`,
   });
   checks.push(await commandCheck('GitHub', 'gh', ['auth', 'status'], projectRoot));
   const repository = await commandCheck('Git repository', 'git', ['rev-parse', '--show-toplevel'], projectRoot);

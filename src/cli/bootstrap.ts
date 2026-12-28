@@ -8,6 +8,10 @@ import { Orchestrator } from '../core/orchestrator.js';
 import { createLogger, type DispatcherLogger, type LogLevel } from '../logging/logger.js';
 import { ConsoleAuditSink } from './console-audit-sink.js';
 import { resolve } from 'node:path';
+import { loadUserTrust } from '../config/user-trust.js';
+import { pruneProject } from '../history/retention.js';
+import { requireRunApproval } from '../safety/command-approval.js';
+import { DISPATCHER_APPROVAL_SCOPE, dispatcherApprovalItems } from '../safety/dispatcher-approval.js';
 
 export interface AppContext {
   cwd: string;
@@ -29,11 +33,17 @@ export function createAppContext(cwd: string, opts: { debug?: boolean } = {}): A
   const root = resolve(cwd);
   const config = loadConfig(root);
   const providers = createDefaultProviderRegistry(config);
+  const retentionDays = loadUserTrust().retentionDays;
+  if (retentionDays !== undefined) pruneProject(root, retentionDays, true);
   const db = openDatabase(defaultHistoryDbPath(root));
   const history = new HistoryRepository(db);
   const consoleStatus = new ConsoleAuditSink();
   const audit = new AuditLogger(new FanOutAuditSink([history, consoleStatus]), { storeRawContent: config.diagnostics.logPrompts });
-  const orchestrator = new Orchestrator({ providers, usageStore: history, auditLogger: audit, config });
+  const orchestrator = new Orchestrator({
+    providers, usageStore: history, auditLogger: audit, config,
+    requireCommandApproval: (workingDirectory, project) =>
+      requireRunApproval(root, DISPATCHER_APPROVAL_SCOPE, (directory) => dispatcherApprovalItems(config, project, directory), workingDirectory, `ai-dispatcher approve --cwd "${root}"`),
+  });
   // --debug overrides AI_DISPATCHER_LOG_LEVEL, which overrides the 'info' default.
   const level = opts.debug ? 'debug' : (process.env['AI_DISPATCHER_LOG_LEVEL'] as LogLevel | undefined);
   const logger = createLogger({ level });

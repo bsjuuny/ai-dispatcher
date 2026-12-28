@@ -1,6 +1,8 @@
 import { DispatcherError } from '../models/error.js';
 import { scrubSecrets } from '../logging/redaction.js';
 import { runProcess } from '../process/process-runner.js';
+import { commandEnvironment, projectWrapper } from '../process/command-env.js';
+import { loadUserTrust } from '../config/user-trust.js';
 import type { ProcessExecutor } from './herdr-adapter.js';
 
 export const QUALITY_STAGES = ['lint', 'typecheck', 'test', 'integration', 'build', 'security'] as const;
@@ -25,7 +27,11 @@ export interface QualityGateResult {
 }
 
 export class DeterministicQualityGate {
-  constructor(private readonly execute: ProcessExecutor = runProcess) {}
+  constructor(
+    private readonly execute: ProcessExecutor = runProcess,
+    /** Throws when the commands may no longer run in this directory. */
+    private readonly beforeCommand?: (cwd: string) => void,
+  ) {}
 
   async run(input: {
     cwd: string;
@@ -43,7 +49,10 @@ export class DeterministicQualityGate {
       const command = normalizeCommand(configured);
       const [file, ...args] = command;
       if (!file) throw invalidCommand(stage);
-      const result = await this.execute({ file, args, cwd: input.cwd, timeoutMs: input.timeoutMs });
+      // Checked per command: an earlier one may have rewritten what the next one runs.
+      this.beforeCommand?.(input.cwd);
+      const env = commandEnvironment(loadUserTrust().commandEnv);
+      const result = await this.execute({ file: projectWrapper(file), args, cwd: input.cwd, env, extendEnv: false, timeoutMs: input.timeoutMs });
       const output = scrubSecrets(`${result.stdout}\n${result.stderr}`.trim());
       const status = result.timedOut ? 'TIMEOUT' : result.exitCode === 0 ? 'PASS' : 'FAIL';
       stages.push({

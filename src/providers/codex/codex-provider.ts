@@ -42,6 +42,8 @@ export class CodexProvider implements AIProvider {
     plan: ProviderCommandPlan,
   ): Promise<TaskResult> {
     if (outcome.timedOut) {
+      // The partial answer is not used; do not leave it in the temp directory.
+      await readOutputLastMessage(plan.metadata);
       return {
         taskId: task.id,
         executionId,

@@ -1,5 +1,5 @@
 import { DispatcherError } from '../models/error.js';
-import { scrubSecrets } from '../logging/redaction.js';
+import { maskOutbound } from '../logging/outbound.js';
 import { runProcess, type ProcessOutcome, type ProcessPlan } from '../process/process-runner.js';
 
 export type HerdrAgentKind = 'claude' | 'codex';
@@ -96,6 +96,11 @@ export class HerdrAdapter {
     return requiredString(objectAt(objectAt(response, 'result'), 'pane'), 'pane_id');
   }
 
+  async closePane(cwd: string, paneId: string): Promise<void> {
+    // No JSON payload of `herdr pane close` is relied on.
+    await this.run(['pane', 'close', paneId], cwd);
+  }
+
   async startAgent(cwd: string, input: StartHerdrAgentInput): Promise<HerdrAgentSnapshot> {
     const args = [
       'agent',
@@ -116,7 +121,7 @@ export class HerdrAdapter {
   }
 
   async prompt(cwd: string, target: string, prompt: string, timeoutMs: number): Promise<HerdrAgentSnapshot> {
-    const safePrompt = scrubSecrets(prompt);
+    const safePrompt = maskOutbound(prompt);
     if (Buffer.byteLength(safePrompt, 'utf8') > 16 * 1024) {
       throw new DispatcherError({
         code: 'HERDR_PROMPT_TOO_LARGE',

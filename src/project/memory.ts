@@ -26,7 +26,7 @@ export class ProjectMemory {
     if (this.cache) return this.cache;
     try {
       const raw = await readFile(this.filePath, 'utf8');
-      this.cache = JSON.parse(raw) as MemoryFile;
+      this.cache = sanitize(JSON.parse(raw));
     } catch {
       this.cache = { version: 1, records: [] };
     }
@@ -101,4 +101,17 @@ function extractKeywords(text: string): string[] {
     .split(/[^a-z0-9가-힣_.]+/i)
     .filter((w) => w.length >= 3 && !STOPWORDS.has(w));
   return [...new Set(words)];
+}
+
+/** The file may come with a cloned repository, so only well-formed, short records are used. */
+function sanitize(value: unknown): MemoryFile {
+  const records = (value as Partial<MemoryFile> | undefined)?.records;
+  if (!Array.isArray(records)) return { version: 1, records: [] };
+  return {
+    version: 1,
+    records: records
+      .filter((record) => record && typeof record.summary === 'string' && Array.isArray(record.keywords))
+      .slice(-200)
+      .map((record) => ({ ...record, summary: record.summary.slice(0, 500), path: typeof record.path === 'string' ? record.path.slice(0, 300) : undefined })),
+  };
 }

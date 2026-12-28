@@ -1,4 +1,6 @@
 import { runProcess } from '../process/process-runner.js';
+import { commandEnvironment, projectWrapper } from '../process/command-env.js';
+import { loadUserTrust } from '../config/user-trust.js';
 import type { ValidationStageName, ValidationStageResult } from '../models/validation.js';
 
 const MAX_OUTPUT_EXCERPT_CHARS = 4000;
@@ -42,9 +44,11 @@ export async function runValidationStage(options: RunStageOptions): Promise<Vali
   }
 
   const outcome = await runProcess({
-    file,
+    file: projectWrapper(file),
     args,
     cwd: options.cwd,
+    env: commandEnvironment(loadUserTrust().commandEnv),
+    extendEnv: false,
     timeoutMs: options.timeoutMs ?? 300_000,
   });
 

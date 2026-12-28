@@ -1,6 +1,8 @@
 import { DispatcherError, isDispatcherError } from '../models/error.js';
-import { scrubSecrets } from '../logging/redaction.js';
+import { hashContent, scrubSecrets } from '../logging/redaction.js';
 import type { AgentRuntime } from './agent-runtime.js';
+import { DATA_NOTICE, dataBlock } from '../safety/data-block.js';
+import { sensitiveChanges } from '../safety/sensitive-change.js';
 import { ArchitectService } from './architect-service.js';
 import { ArtifactStore } from './artifact-store.js';
 import { CodexWorkerPool } from './codex-worker-pool.js';
@@ -20,7 +22,7 @@ import type { TelemetryManager } from './telemetry.js';
 import type { HarnessTaskRecord } from './types.js';
 import type { HarnessTaskLog } from './task-log.js';
 import type { ResumeEnvelopeStore } from './resume-envelope.js';
-import type { WorkflowLeaseManager } from './workflow-lease.js';
+import type { WorkflowLease, WorkflowLeaseManager } from './workflow-lease.js';
 
 export interface HarnessWorkflowDependencies {
   projectRoot: string;
@@ -37,6 +39,10 @@ export interface HarnessWorkflowDependencies {
   log: HarnessTaskLog;
   resumeEnvelopes: ResumeEnvelopeStore;
   workflowLeases: WorkflowLeaseManager;
+  /** Throws COMMAND_APPROVAL_REQUIRED while repository-defined commands are unapproved. */
+  requireCommandApproval?: () => void;
+  /** Ends a started agent; false when it could not be ended. */
+  stopAgent?: (workingDirectory: string, runtimeName: string) => Promise<boolean>;
 }
 
 interface VerificationOutcome {
@@ -48,16 +54,40 @@ interface VerificationOutcome {
 }
 
 export class HarnessWorkflow {
+  private readonly requestLeases = new Map<string, WorkflowLease>();
+
   constructor(private readonly deps: HarnessWorkflowDependencies) {}
 
   create(requirement: string): HarnessTaskRecord {
-    const task = this.deps.tasks.create(requirement, this.deps.projectRoot);
-    return this.deps.tasks.recordMetadata(task.id, { resumeEnvelope: this.deps.resumeEnvelopes.seal(requirement.trim()) });
+    // Taken before the task exists, so two simultaneous starts cannot both pass.
+    const lease = this.deps.workflowLeases.acquireRequest(hashContent(requirement.trim()));
+    try {
+      const task = this.deps.tasks.create(requirement, this.deps.projectRoot);
+      this.requestLeases.set(task.id, lease);
+      return this.deps.tasks.recordMetadata(task.id, { resumeEnvelope: this.deps.resumeEnvelopes.seal(requirement.trim()) });
+    } catch (cause) {
+      this.deps.workflowLeases.release(lease);
+      throw cause;
+    }
   }
 
   async start(requirement: string): Promise<HarnessTaskRecord> {
     const task = this.create(requirement);
     return this.execute(task.id, requirement);
+  }
+
+  /** Marks the task aborted, then ends the agents it started. */
+  async abort(taskId: string): Promise<HarnessTaskRecord> {
+    const aborted = this.deps.tasks.abort(taskId);
+    // A run still in progress releases its own lease when it ends.
+    if (!this.deps.workflowLeases.isHeld(taskId)) this.releaseRequest(taskId);
+    const failed: string[] = [];
+    for (const agent of startedAgents(aborted.metadata)) {
+      const stopped = await this.deps.stopAgent?.(agent.workingDirectory, agent.name);
+      if (!stopped) failed.push(agent.name);
+    }
+    this.deps.log.append(taskId, 'workflow.abort-requested', { agentsNotStopped: failed });
+    return failed.length ? this.deps.tasks.recordMetadata(taskId, { agentsNotStopped: failed }) : aborted;
   }
 
   async resume(taskId: string): Promise<HarnessTaskRecord> {
@@ -152,14 +182,24 @@ export class HarnessWorkflow {
         taskId,
       });
     }
-    const retried = this.deps.tasks.retry(taskId);
-    if (retried.status === 'FAILED') return retried;
-    return this.resume(taskId);
+    // Taken before the state changes, so a duplicate run leaves the task as it was.
+    if (current.requestHash && !this.requestLeases.has(taskId)) {
+      this.requestLeases.set(taskId, this.deps.workflowLeases.acquireRequest(current.requestHash));
+    }
+    try {
+      const retried = this.deps.tasks.retry(taskId);
+      return retried.status === 'FAILED' ? retried : await this.resume(taskId);
+    } finally {
+      this.releaseRequest(taskId);
+    }
   }
 
   async execute(taskId: string, requirement: string, resuming = false): Promise<HarnessTaskRecord> {
     const lease = this.deps.workflowLeases.acquire(taskId);
     try {
+      // A resumed task takes the request lease again.
+      const requestHash = this.deps.tasks.get(taskId).requestHash;
+      if (!this.requestLeases.has(taskId) && requestHash) this.requestLeases.set(taskId, this.deps.workflowLeases.acquireRequest(requestHash));
       return await this.deps.telemetry.trace(
         taskId,
         resuming ? 'WORKFLOW_RESUME' : 'WORKFLOW_EXECUTE',
@@ -169,8 +209,16 @@ export class HarnessWorkflow {
         workflowCompletion,
       );
     } finally {
+      this.releaseRequest(taskId);
       this.deps.workflowLeases.release(lease);
     }
+  }
+
+  private releaseRequest(taskId: string): void {
+    const lease = this.requestLeases.get(taskId);
+    if (!lease) return;
+    this.requestLeases.delete(taskId);
+    this.deps.workflowLeases.release(lease);
   }
 
   private async executeWithLease(taskId: string, requirement: string, resuming: boolean): Promise<HarnessTaskRecord> {
@@ -180,9 +228,16 @@ export class HarnessWorkflow {
     const persistedDeadline = typeof existing.metadata['deadlineAt'] === 'string' ? Date.parse(existing.metadata['deadlineAt']) : Number.NaN;
     const deadlineMs = Number.isFinite(persistedDeadline) ? persistedDeadline : configuredDeadline;
     tasks.recordMetadata(taskId, { deadlineAt: new Date(deadlineMs).toISOString() });
-    const runtime = new InstrumentedAgentRuntime(taskId, this.deps.runtime, this.deps.telemetry, config.budget, this.deps.log, deadlineMs, this.deps.projectRoot);
+    const runtime = new InstrumentedAgentRuntime(taskId, this.deps.runtime, this.deps.telemetry, config.budget, this.deps.log, deadlineMs, this.deps.projectRoot, {
+      isAborted: () => tasks.get(taskId).status === 'ABORTED',
+      onStart: (name, workingDirectory) => {
+        const agents = startedAgents(tasks.get(taskId).metadata);
+        if (!agents.some((agent) => agent.name === name)) tasks.recordMetadata(taskId, { agents: [...agents, { name, workingDirectory }] });
+      },
+    });
     this.deps.log.append(taskId, 'workflow.started');
     try {
+      this.deps.requireCommandApproval?.();
       let route = resuming ? parseRoute(existing.metadata) : undefined;
       if (!route) {
         tasks.enterPhase(taskId, 'ROUTING');
@@ -270,7 +325,8 @@ export class HarnessWorkflow {
               prompt: [
                 `Repair DAG task ${dagTask.id} in the same worktree.`,
                 'Do not delete, disable, skip, or weaken tests.',
-                `Deterministic quality failures: ${JSON.stringify(quality.stages.filter((stage) => stage.status === 'FAIL' || stage.status === 'TIMEOUT'))}`,
+                `Deterministic quality failures:\n${dataBlock('check-output', JSON.stringify(quality.stages.filter((stage) => stage.status === 'FAIL' || stage.status === 'TIMEOUT')))}`,
+                DATA_NOTICE,
               ].join('\n'),
             });
             quality = await this.traceSubtaskQuality(taskId, dagTask.id, worktree.path, subtaskRetry);
@@ -348,6 +404,11 @@ export class HarnessWorkflow {
         this.deps.log.append(taskId, 'privacy.blocked', { reason: cause.message });
         return tasks.block(taskId, cause.code);
       }
+      if (code === 'COMMAND_APPROVAL_REQUIRED') {
+        tasks.recordMetadata(taskId, { failureDetail: (cause as Error).message });
+        this.deps.log.append(taskId, 'workflow.blocked', { errorCode: code });
+        return tasks.block(taskId, code);
+      }
       if (code === 'AGENT_BLOCKED') return tasks.block(taskId, code);
       if (code === 'BUDGET_EXCEEDED') return tasks.block(taskId, code, true);
       if (code === 'REVIEW_INCOMPLETE') {
@@ -401,9 +462,25 @@ export class HarnessWorkflow {
         reviewedTree: tree,
       };
     });
+    // Routing only saw the request text; what was actually changed may call for a reviewer too.
+    const mode = config.review.force_on_sensitive_change;
+    const matched = mode === 'off' || route.needReviewer ? [] : [
+      ...sensitiveChanges(changedFiles, diff),
+      ...(route.rulesRequireReviewer ? ['request keywords'] : []),
+    ].slice(0, 20);
+    const needReviewer = route.needReviewer || (mode === 'enforce' && matched.length > 0);
+    const warning = !needReviewer && matched.length > 0
+      ? `SENSITIVE CHANGE FINISHED WITHOUT REVIEW (matched: ${matched.join(', ')})`
+      : undefined;
+    if (warning) this.deps.log.append(taskId, 'review.missing-for-sensitive-change', { warning: true, matched });
+    else if (needReviewer && !route.needReviewer) this.deps.log.append(taskId, 'review.required-by-change', { matched });
+    tasks.recordMetadata(taskId, {
+      reviewWarning: warning ?? null,
+      reviewRequiredBy: needReviewer && !route.needReviewer ? matched : null,
+    });
     tasks.enterPhase(taskId, 'CLAUDE_REVIEW');
-    const review: HarnessReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: route.needReviewer }, async () =>
-      route.needReviewer
+    const review: HarnessReview = await this.deps.telemetry.trace(taskId, 'CLAUDE_REVIEW', 'phase', { reviewer: needReviewer }, async () =>
+      needReviewer
         ? new ClaudeReviewerService(runtime).review({
             requirement,
             diff,
@@ -417,6 +494,7 @@ export class HarnessWorkflow {
             verdict: 'SKIPPED',
             issues: [],
             reason: `Routing did not require a reviewer (complexity=${route.complexity}, risk=${route.risk}).`,
+            ...(warning ? { warning } : {}),
           });
     if (review.verdict === 'SKIPPED') this.deps.log.append(taskId, 'review.skipped', { complexity: route.complexity, risk: route.risk });
     artifacts.writeJson(taskId, 'review', review);
@@ -465,9 +543,10 @@ export class HarnessWorkflow {
         timeoutMs: minutes(this.deps.config.timeouts.codex_minutes),
         prompt: [
           'Retry implementation in the integration worktree. Do not disable or delete tests.',
-          remediation.slice(0, 8_000),
-          `Failed quality evidence: ${JSON.stringify(outcome.quality.stages.filter((stage) => stage.status === 'FAIL' || stage.status === 'TIMEOUT'))}`,
-          `Review issues: ${JSON.stringify(outcome.review.issues)}`,
+          dataBlock('remediation', remediation.slice(0, 8_000)),
+          `Failed quality evidence:\n${dataBlock('check-output', JSON.stringify(outcome.quality.stages.filter((stage) => stage.status === 'FAIL' || stage.status === 'TIMEOUT')))}`,
+          `Review issues:\n${dataBlock('review-issues', JSON.stringify(outcome.review.issues))}`,
+          DATA_NOTICE,
         ].join('\n'),
       });
       outcome = await this.verifyAndReview(taskId, requirement, route, taskWorktree, runtime);
@@ -490,7 +569,8 @@ export class HarnessWorkflow {
         'Create a remediation plan only. Do not modify files.',
         `Requirement: ${requirement.slice(0, 8_000)}`,
         `Quality failures: ${JSON.stringify(outcome.quality.failedStages)}`,
-        `Reviewer issues: ${JSON.stringify(outcome.review.issues)}`,
+        `Reviewer issues:\n${dataBlock('review-issues', JSON.stringify(outcome.review.issues))}`,
+        DATA_NOTICE,
       ].join('\n'),
     });
     this.deps.artifacts.writeJson(taskWorktree.taskId, `remediation-${this.deps.tasks.get(taskWorktree.taskId).retry}`, { output: scrubSecrets(result.output).slice(0, 12_000) });
@@ -537,6 +617,13 @@ export class HarnessWorkflow {
     }
     return Math.min(requestedMs, remainingMs);
   }
+}
+
+function startedAgents(metadata: Record<string, unknown>): Array<{ name: string; workingDirectory: string }> {
+  const value = metadata['agents'];
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is { name: string; workingDirectory: string } =>
+    Boolean(entry) && typeof entry.name === 'string' && typeof entry.workingDirectory === 'string');
 }
 
 function singleTaskPlan(requirement: string, risk: JevRouteDecision['risk']): ArchitectPlan {
@@ -590,7 +677,10 @@ function reviewSummary(review: unknown): string {
     const unseen = binary.length > 0 ? ` Binary content was NOT reviewed: ${binary.join(', ')}` : '';
     return `Claude Reviewer approved the committed content${parts}.${unseen}`;
   }
-  if (verdict === 'SKIPPED') return 'SKIPPED: routing did not require a reviewer. No AI reviewer has seen this change.';
+  if (verdict === 'SKIPPED') {
+    const warning = (review as { warning?: unknown }).warning;
+    return `SKIPPED: routing did not require a reviewer. No AI reviewer has seen this change.${typeof warning === 'string' ? ` **WARNING: ${warning}**` : ''}`;
+  }
   return 'No recorded review.';
 }
 

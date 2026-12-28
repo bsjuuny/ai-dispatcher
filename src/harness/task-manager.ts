@@ -82,7 +82,9 @@ export class HarnessTaskManager {
 
   retry(taskId: string): HarnessTaskRecord {
     const current = this.get(taskId);
-    if (current.retry >= current.maxRetry) {
+    // Waiting for a person to approve commands is not a failed attempt.
+    const counted = current.errorCode !== 'COMMAND_APPROVAL_REQUIRED';
+    if (counted && current.retry >= current.maxRetry) {
       return this.store.update(taskId, {
         status: 'FAILED',
         phase: 'FAILED',
@@ -91,7 +93,7 @@ export class HarnessTaskManager {
       });
     }
     const updated = this.store.update(taskId, {
-      retry: current.retry + 1,
+      retry: current.retry + (counted ? 1 : 0),
       status: 'RUNNING',
       updatedAt: this.now().toISOString(),
       errorCode: null,

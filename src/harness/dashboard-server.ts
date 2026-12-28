@@ -7,20 +7,30 @@ import { GitHubManager } from './github-manager.js';
 import { HarnessGitManager, projectWorktreeRoot, type TaskWorktrees } from './git-manager.js';
 import { HarnessTaskLog } from './task-log.js';
 import type { HarnessTaskRecord } from './types.js';
-import { saveHarnessConfig } from './config.js';
+import { loadHarnessConfig, saveHarnessConfig } from './config.js';
+import { loadUserTrust } from '../config/user-trust.js';
+import { isDispatcherError } from '../models/error.js';
+import { resolveJevAccess } from './trust.js';
 
 export interface DashboardHandle {
   port: number;
+  /** Exchanged once for a session cookie; printed on the console that started the server. */
+  accessCode: string;
   close(): Promise<void>;
 }
 
 export async function startDashboard(projectRoot: string, port = 4321): Promise<DashboardHandle> {
   const context = createHarnessContext(projectRoot);
   const csrfToken = randomBytes(32).toString('base64url');
+  const access: DashboardAccess = {
+    code: randomBytes(24).toString('base64url'),
+    session: randomBytes(32).toString('base64url'),
+    codeUsed: false,
+  };
   const inFlight = new Set<Promise<unknown>>();
   const server = createServer(async (request, response) => {
     try {
-      await route(context, request, response, csrfToken, inFlight);
+      await route(context, request, response, csrfToken, access, inFlight);
     } catch (cause) {
       json(response, 500, { error: cause instanceof Error ? cause.message : String(cause) });
     }
@@ -32,6 +42,7 @@ export async function startDashboard(projectRoot: string, port = 4321): Promise<
   const actualPort = (server.address() as AddressInfo).port;
   return {
     port: actualPort,
+    accessCode: access.code,
     close: async () => {
       await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
       await Promise.allSettled([...inFlight]);
@@ -47,10 +58,25 @@ async function route(
   request: IncomingMessage,
   response: ServerResponse,
   csrfToken: string,
+  access: DashboardAccess,
   inFlight: Set<Promise<unknown>>,
 ): Promise<void> {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1');
   if (!validHost(request.headers.host)) return json(response, 403, { error: 'invalid host' });
+  const cookieName = `harness_session_${request.socket.localPort}`;
+  const code = url.searchParams.get('code');
+  if (request.method === 'GET' && url.pathname === '/' && code !== null) {
+    if (access.codeUsed || !sameSecret(code, access.code)) {
+      return json(response, 401, { error: 'access code is invalid or already used; restart the dashboard for a new one' });
+    }
+    access.codeUsed = true;
+    response.writeHead(303, { location: '/', 'set-cookie': `${cookieName}=${access.session}; HttpOnly; SameSite=Strict; Path=/`, 'cache-control': 'no-store' });
+    response.end();
+    return;
+  }
+  if (!sameSecret(cookieValue(request.headers.cookie, cookieName), access.session)) {
+    return json(response, 401, { error: 'open the one-time access link printed by `harness dashboard`' });
+  }
   if (request.method === 'GET' && url.pathname === '/') return html(response, DASHBOARD_HTML.replace('__HARNESS_CSRF_TOKEN__', csrfToken));
   if (request.method === 'GET' && url.pathname === '/api/overview') return json(response, 200, overview(ctx));
   if (request.method === 'GET' && url.pathname === '/api/events') return stream(ctx, request, response);
@@ -58,6 +84,15 @@ async function route(
     if (!validMutation(request, csrfToken)) return json(response, 403, { error: 'invalid dashboard mutation request' });
     const body = await readJson(request);
     if (body['jev'] && typeof body['jev'] === 'object') delete (body['jev'] as Record<string, unknown>)['configured'];
+    // Read again so that a hand edit made while the dashboard runs is kept: only
+    // what differs from the screen's values is applied.
+    const onDisk = loadHarnessConfig(ctx.projectRoot);
+    Object.assign(body, objectOf(mergeEdits(ctx.config, body, onDisk)));
+    // What runs and where the Jev key goes can only be changed by editing the file.
+    body['quality'] = onDisk.quality;
+    body['review'] = onDisk.review;
+    body['herdr'] = { ...objectOf(body['herdr']), executable: onDisk.herdr.executable };
+    body['jev'] = { ...objectOf(body['jev']), endpoint: onDisk.jev.endpoint, api_key_env: onDisk.jev.api_key_env };
     const config = saveHarnessConfig(ctx.projectRoot, body);
     Object.assign(ctx.config, config);
     return json(response, 200, redactConfig(config));
@@ -66,7 +101,13 @@ async function route(
     if (!validMutation(request, csrfToken)) return json(response, 403, { error: 'invalid dashboard mutation request' });
     const body = await readJson(request);
     if (typeof body['task'] !== 'string' || !body['task'].trim()) return json(response, 400, { error: 'task is required' });
-    const task = ctx.workflow.create(body['task']);
+    let task: HarnessTaskRecord;
+    try {
+      task = ctx.workflow.create(body['task']);
+    } catch (cause) {
+      if (isDispatcherError(cause) && cause.code === 'DUPLICATE_TASK') return json(response, 409, { error: cause.message });
+      throw cause;
+    }
     const execution = ctx.workflow.execute(task.id, body['task']).catch(() => undefined).finally(() => inFlight.delete(execution));
     inFlight.add(execution);
     return json(response, 202, task);
@@ -209,8 +250,38 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
   return JSON.parse(body || '{}') as Record<string, unknown>;
 }
 
+/** `sent` where the person changed what was `shown`, otherwise the value on disk. */
+function mergeEdits(shown: unknown, sent: unknown, disk: unknown): unknown {
+  if (JSON.stringify(sent) === JSON.stringify(shown)) return disk;
+  if (![shown, sent, disk].every((value) => value !== null && typeof value === 'object' && !Array.isArray(value))) return sent;
+  const [before, after, current] = [shown, sent, disk] as Array<Record<string, unknown>>;
+  return Object.fromEntries([...new Set([...Object.keys(current!), ...Object.keys(after!)])]
+    .map((key) => [key, mergeEdits(before![key], after![key], current![key])]));
+}
+
 function redactConfig(config: HarnessContext['config']) {
-  return { ...config, jev: { ...config.jev, api_key_env: config.jev.api_key_env, configured: Boolean(process.env[config.jev.api_key_env]) } };
+  return { ...config, jev: { ...config.jev, configured: Boolean(resolveJevAccess(config.jev, loadUserTrust()).apiKey) } };
+}
+
+interface DashboardAccess {
+  code: string;
+  session: string;
+  codeUsed: boolean;
+}
+
+function sameSecret(supplied: string | undefined, expected: string): boolean {
+  if (supplied === undefined) return false;
+  const left = Buffer.from(supplied);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function cookieValue(header: string | undefined, name: string): string | undefined {
+  return header?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+function objectOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
 function json(response: ServerResponse, status: number, value: unknown): void {

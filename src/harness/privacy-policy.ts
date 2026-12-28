@@ -128,11 +128,15 @@ const blocked: Array<[string, RegExp]> = [
     'credential',
     /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[A-Z0-9]{16}|(?<![A-Za-z0-9])sk(?:-[\w-]{20,}|_(?:live|test)_\w{16,}|_[A-Za-z0-9]{32,})|gh[pousr]_\w{20,}|github_pat_\w{20,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}|https?:\/\/[^/\s@]{1,128}:[^/\s@]{1,128}@)/,
   ],
+  // Google API key, Telegram bot token and Slack token written without a key name.
+  ['credential', /AIza[\w-]{30,}|(?<![\w-])\d{8,10}:[\w-]{35}(?![\w-])|xox[abposr]-[\dA-Za-z-]{10,}/],
+  ['phone', /(?<![\d-])0(?:2|[3-6][1-5]|70)-\d{3,4}-\d{4}(?![\d-])/],
+  ['identity', /(?:계좌|account[_ ]?(?:no|number))[^\d\n]{0,12}\d[\d-]{8,}\d/i],
   ['credential', /\bauthorization["']?\s*:\s*["']?bearer\s+[a-z0-9._~-]{8,}/i],
   ['phone', /(?:^|[^\d])(?:\+82[- ]?1|01)[016789][- ]?\d{3,4}[- ]?\d{4}(?!\d)/],
   [
     'identity',
-    /(?:^|\D)\d{6}-[1-4]\d{6}(?!\d)|(?:사번|직원번호|employee[_ -]?id)\s*["']?\s*[:=]\s*["']?[\w-]{4,}/i,
+    /(?:^|\D)\d{6}-[1-8]\d{6}(?!\d)|(?:사번|직원번호|employee[_ -]?id)\s*["']?\s*[:=]\s*["']?[\w-]{4,}/i,
   ],
 ];
 const review: Array<[string, RegExp]> = [
@@ -171,6 +175,26 @@ function hasTranscript(line: string): boolean {
       if (/^(?:(["'])\1(?!\1)|\[\s*\])/.test(value)) continue;
       if (!/^(?![a-z]{1,3}["'`])[a-z_$]/i.test(value)) return true;
     }
+  }
+  return false;
+}
+
+// Numbers without separators are reported only when their check digit matches, to keep
+// timestamps and ids from being flagged.
+function hasUnseparatedRegistrationNumber(line: string): boolean {
+  for (const [value] of line.matchAll(/(?<!\d)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[1-8]\d{6}(?!\d)/g)) {
+    const sum = [...'234567892345'].reduce((total, weight, index) => total + Number(weight) * Number(value[index]), 0);
+    const offset = Number(value[6]) >= 5 ? 2 : 0;
+    if ((((11 - (sum % 11)) % 10) + offset) % 10 === Number(value[12])) return true;
+  }
+  return false;
+}
+
+function hasCardNumber(line: string): boolean {
+  for (const [value] of line.matchAll(/(?<![\d-])(?:\d{4}[- ]){3}\d{4}(?![\d-])/g)) {
+    const digits = [...value.replace(/\D/g, '')].reverse().map(Number);
+    const sum = digits.reduce((total, digit, index) => total + (index % 2 ? (digit * 2) % 9 || (digit ? 9 : 0) : digit), 0);
+    if (sum % 10 === 0 && digits.some(Boolean)) return true;
   }
   return false;
 }
@@ -277,6 +301,7 @@ export class PrivacyScan {
       if (risk) this.flag(risk, where);
       for (const [category, pattern] of blocked) if (pattern.test(line)) this.flag(category, where);
       if (hasTranscript(line)) this.flag('transcript', where);
+      if (hasUnseparatedRegistrationNumber(line) || hasCardNumber(line)) this.flag('identity', where);
       if (!reviewed)
         for (const [category, pattern] of review)
           if (pattern.test(line)) this.flag(category, where, 'REVIEW');

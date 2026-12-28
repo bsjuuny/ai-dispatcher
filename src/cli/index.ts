@@ -12,6 +12,11 @@ import { runPortableAssembleCommand, runPortableAddNodeCommand, runPortableSealC
 import { isDispatcherError } from '../models/error.js';
 import { resolve } from 'node:path';
 import { assertWorkingDirectoryExists } from './validate-working-directory.js';
+import { loadConfig } from '../config/loader.js';
+import { analyzeProject } from '../project/analyzer.js';
+import { pruneProject } from '../history/retention.js';
+import { runApproval } from '../safety/command-approval.js';
+import { DISPATCHER_APPROVAL_SCOPE, dispatcherApprovalItems } from '../safety/dispatcher-approval.js';
 
 const program = new Command();
 program.name('ai-dispatcher').description('AI Development Control Plane - routes tasks between Claude Code and Codex.');
@@ -48,6 +53,43 @@ for (const command of ['ask', 'analyze', 'review', 'fix', 'implement'] as const)
     }
   });
 }
+
+program
+  .command('approve')
+  .description('Show the commands this repository defines and approve exactly that content.')
+  .option('--cwd <path>', 'Working directory (default: current directory)')
+  .option('--confirm <hash>', 'Hash printed by the previous run')
+  .option('--from <path>', 'Read the scripts and settings files from this worktree of the project')
+  .action(async (options) => {
+    try {
+      const root = resolve(options.cwd ?? process.cwd());
+      assertWorkingDirectoryExists(root, options.cwd);
+      const from = options.from ? resolve(options.from) : root;
+      const items = dispatcherApprovalItems(loadConfig(root), await analyzeProject(root), from);
+      const result = runApproval(root, DISPATCHER_APPROVAL_SCOPE, items, options.confirm, `ai-dispatcher approve --cwd "${root}"${from === root ? '' : ` --from "${from}"`}`);
+      process.stdout.write(result.text);
+      process.exitCode = result.exitCode;
+    } catch (error) {
+      reportError(error);
+    }
+  });
+
+program
+  .command('prune')
+  .description('Count run records older than --days; remove them only with --apply.')
+  .requiredOption('--days <n>', 'Keep records newer than this many days')
+  .option('--cwd <path>', 'Working directory (default: current directory)')
+  .option('--apply', 'Delete instead of only counting')
+  .action((options) => {
+    const days = Number(options.days);
+    if (!Number.isInteger(days) || days < 1) {
+      process.stderr.write('--days must be a positive whole number.\n');
+      process.exitCode = 1;
+      return;
+    }
+    const counts = pruneProject(resolve(options.cwd ?? process.cwd()), days, Boolean(options.apply));
+    process.stdout.write(`${options.apply ? 'Removed' : 'Would remove'}: ${JSON.stringify(counts)}\n`);
+  });
 
 program
   .command('doctor')

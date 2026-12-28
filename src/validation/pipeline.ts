@@ -11,6 +11,8 @@ export interface ValidationPipelineOptions {
   /** Explicit config always overrides project-analyzer auto-detected commands (spec section 47/48). */
   commandOverrides?: Partial<Record<ValidationStageName, string[]>>;
   stageTimeoutMs?: number;
+  /** Throws when the commands may no longer run; called before each stage. */
+  beforeCommand?: () => void;
 }
 
 type CommandStage = Exclude<ValidationStageName, 'git-diff'>;
@@ -36,6 +38,7 @@ export async function runValidationPipeline(options: ValidationPipelineOptions):
   for (const stageName of STAGE_ORDER) {
     if (failedStage) break; // don't run later stages once one has already failed
     const command = options.commandOverrides?.[stageName] ?? options.project.commands[stageName];
+    if (command?.length) options.beforeCommand?.();
     const result = await runValidationStage({
       stage: stageName,
       command,

@@ -18,6 +18,8 @@ export interface JevRouteDecision extends AgentBudgetAllocation {
   confidence?: number;
   model?: string;
   fallbackReason?: string;
+  /** The fixed rules would have asked for a reviewer although the model did not. */
+  rulesRequireReviewer?: boolean;
 }
 
 export class JevRouter {
@@ -32,7 +34,9 @@ export class JevRouter {
     }
     try {
       const result = await this.client.decide(compactState(input), routingQuestions());
-      return this.withBudget(routeFromJev(result), undefined, result);
+      const decision = this.withBudget(routeFromJev(result), undefined, result);
+      // Not applied here: the workflow warns or enforces according to the review setting.
+      return { ...decision, rulesRequireReviewer: deterministicRoute(input).needReviewer };
     } catch (cause) {
       return this.withBudget(
         deterministicRoute(input),

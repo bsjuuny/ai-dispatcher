@@ -1,3 +1,4 @@
+import { DATA_NOTICE, dataBlock } from '../safety/data-block.js';
 import { scrubSecrets } from '../logging/redaction.js';
 import type { AgentRuntime } from './agent-runtime.js';
 import { parseArchitectPlan, type ArchitectPlan } from './plan.js';
@@ -24,7 +25,8 @@ export class ArchitectService {
         'Schema: {"summary":string,"risks":string[],"testStrategy":string[],"tasks":[{"id":string,"title":string,"description":string,"dependencies":string[],"worker":"codex","files":string[],"risk":"low|medium|high|critical"}]}',
         'Tasks without dependencies may run in parallel. Avoid overlapping file ownership when possible.',
         `Requirement: ${requirement}`,
-        `Repository context: ${JSON.stringify(context)}`,
+        `Repository context:\n${dataBlock('repository-context', JSON.stringify(context))}`,
+        DATA_NOTICE,
       ].join('\n'),
     });
     return parseArchitectPlan(result.output);

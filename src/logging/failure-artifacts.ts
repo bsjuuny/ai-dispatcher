@@ -4,6 +4,7 @@ import type { ProviderId } from '../models/provider.js';
 import type { ProviderCommandPlan } from '../providers/types.js';
 import type { ProcessOutcome } from '../process/process-runner.js';
 import { DispatcherError, isDispatcherError } from '../models/error.js';
+import { maskText } from './pii-guard.mjs';
 import { scrubSecrets } from './redaction.js';
 
 // Spec section 74: on a failed execution, persist enough to diagnose it later
@@ -52,13 +53,13 @@ export async function saveFailureArtifact(projectRoot: string, input: FailureArt
 
   const writes: Promise<void>[] = [
     writeFile(join(dir, 'metadata.json'), JSON.stringify(metadata, null, 2), 'utf8'),
-    writeFile(join(dir, 'stdout.log'), scrubSecrets(input.outcome.stdout), 'utf8'),
-    writeFile(join(dir, 'stderr.log'), scrubSecrets(input.outcome.stderr), 'utf8'),
+    writeFile(join(dir, 'stdout.log'), maskText(scrubSecrets(input.outcome.stdout)), 'utf8'),
+    writeFile(join(dir, 'stderr.log'), maskText(scrubSecrets(input.outcome.stderr)), 'utf8'),
   ];
 
   if (input.error) {
     const errorJson = isDispatcherError(input.error) ? input.error.toJSON() : input.error;
-    writes.push(writeFile(join(dir, 'error.json'), JSON.stringify(errorJson, null, 2), 'utf8'));
+    writes.push(writeFile(join(dir, 'error.json'), maskText(scrubSecrets(JSON.stringify(errorJson, null, 2))), 'utf8'));
   }
 
   await Promise.all(writes);

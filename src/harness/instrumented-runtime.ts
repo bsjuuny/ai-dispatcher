@@ -14,19 +14,28 @@ export class InstrumentedAgentRuntime implements AgentRuntime {
     private readonly log?: HarnessTaskLog,
     private readonly deadlineMs?: number,
     private readonly projectRoot = '',
+    private readonly hooks: {
+      isAborted?: () => boolean;
+      onStart?: (runtimeName: string, workingDirectory: string) => void;
+    } = {},
   ) {}
 
   async run(request: HarnessAgentRequest): Promise<HarnessAgentResult> {
     const provider = request.kind;
+    if (this.hooks.isAborted?.()) {
+      throw new DispatcherError({ code: 'TASK_ABORTED', message: 'Harness task was aborted.', retryable: false, taskId: this.taskId });
+    }
     const remainingMs = this.deadlineMs === undefined ? request.timeoutMs : this.deadlineMs - Date.now();
     if (remainingMs <= 0) {
       throw new DispatcherError({ code: 'TASK_TIMEOUT', message: 'Harness task duration budget exhausted.', retryable: false, taskId: this.taskId });
     }
     const handle = this.telemetry.startWithBudget(this.taskId, request.name, provider, this.budget);
     try {
+      const name = runtimeAgentName(this.projectRoot, this.taskId, request.runtimeKey ?? request.name);
+      this.hooks.onStart?.(name, request.workingDirectory);
       const result = await this.inner.run({
         ...request,
-        name: runtimeAgentName(this.projectRoot, this.taskId, request.runtimeKey ?? request.name),
+        name,
         timeoutMs: Math.min(request.timeoutMs, remainingMs),
       });
       this.telemetry.finish(handle, {

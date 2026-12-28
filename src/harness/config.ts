@@ -4,6 +4,9 @@ import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { DispatcherError } from '../models/error.js';
 
+/** Files that decide which commands run; an agent's change to them needs a person. */
+const SETTINGS_FILES = ['harness.config.yml', 'harness.config.yaml', '.ai-dispatcher.yml', '.ai-dispatcher.yaml'];
+
 const CommandSchema = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
 
 const HarnessConfigSchema = z.object({
@@ -63,13 +66,18 @@ const HarnessConfigSchema = z.object({
     auto_merge: z.boolean().default(false),
     protected_paths: z.array(z.string().min(1)).default([
       '.github/**', 'infra/**', 'terraform/**', 'database/migrations/**',
-      'security/**', 'auth/**', 'payment/**',
+      'security/**', 'auth/**', 'payment/**', ...SETTINGS_FILES,
     ]),
   }).default({
     auto_create: true,
     auto_merge: false,
-    protected_paths: ['.github/**', 'infra/**', 'terraform/**', 'database/migrations/**', 'security/**', 'auth/**', 'payment/**'],
+    protected_paths: ['.github/**', 'infra/**', 'terraform/**', 'database/migrations/**', 'security/**', 'auth/**', 'payment/**', ...SETTINGS_FILES],
   }),
+  review: z.object({
+    // A change to authentication, permission, payment or secret code that routing gave no reviewer:
+    // 'warn' records it without any model call, 'enforce' calls the reviewer, 'off' ignores it.
+    force_on_sensitive_change: z.enum(['off', 'warn', 'enforce']).default('warn'),
+  }).default({ force_on_sensitive_change: 'warn' }),
   timeouts: z.object({
     claude_minutes: z.number().int().positive().default(15),
     codex_minutes: z.number().int().positive().default(15),

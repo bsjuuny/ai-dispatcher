@@ -10,6 +10,9 @@ import { buildHarnessRequirement } from './context-input.js';
 import { exportDiagnosticBundle } from './diagnostics.js';
 import type { TraceSpanRecord } from './telemetry.js';
 import { registerPrivacy } from './privacy-cli.js';
+import { loadHarnessConfig } from './config.js';
+import { runApproval } from '../safety/command-approval.js';
+import { HARNESS_APPROVAL_SCOPE, harnessApprovalItems } from './trust.js';
 
 const program = new Command();
 program.name('harness').description('Resumable AI Development Control Center.');
@@ -34,6 +37,21 @@ program
   });
 
 program
+  .command('approve')
+  .description('Show the commands this repository defines and approve exactly that content.')
+  .option('--project <path>', 'Project root', '.')
+  .option('--confirm <hash>', 'Hash printed by the previous run')
+  .option('--from <path>', 'Read the scripts and settings files from this worktree of the project')
+  .action((options) => {
+    const root = resolve(options.project);
+    const from = options.from ? resolve(options.from) : root;
+    const items = harnessApprovalItems(loadHarnessConfig(root), from);
+    const result = runApproval(root, HARNESS_APPROVAL_SCOPE, items, options.confirm, `harness approve --project "${root}"${from === root ? '' : ` --from "${from}"`}`);
+    process.stdout.write(result.text);
+    process.exitCode = result.exitCode;
+  });
+
+program
   .command('list')
   .option('--project <path>', 'Project root', '.')
   .option('--json', 'Output JSON')
@@ -55,7 +73,7 @@ for (const command of ['status', 'retry', 'abort', 'finish'] as const) {
           : command === 'retry'
               ? await ctx.workflow.retry(taskId)
               : command === 'abort'
-                ? ctx.tasks.abort(taskId)
+                ? await ctx.workflow.abort(taskId)
                 : ctx.tasks.finish(taskId);
       print(task, Boolean(options.json));
     });
@@ -161,7 +179,7 @@ program
   .option('--port <number>', 'Dashboard port', '4321')
   .action(async (options) => {
     const handle = await startDashboard(resolve(options.project), Number(options.port));
-    process.stdout.write(`AI Development Control Center: http://127.0.0.1:${handle.port}\n`);
+    process.stdout.write(`AI Development Control Center\nOne-time access link: http://127.0.0.1:${handle.port}/?code=${handle.accessCode}\n`);
   });
 
 program.parseAsync(process.argv).catch((error: unknown) => {
@@ -185,6 +203,12 @@ function print(value: unknown, json: boolean): void {
   }
   const task = value as { id: string; status: string; phase: string; retry: number; maxRetry: number; metadata?: Record<string, unknown> };
   process.stdout.write(`${task.id} ${task.status} ${task.phase} retry=${task.retry}/${task.maxRetry}${reviewSuffix(task.metadata)}\n`);
+  printReviewWarning(task.metadata);
+}
+
+function printReviewWarning(metadata: Record<string, unknown> | undefined): void {
+  const warning = metadata?.['reviewWarning'];
+  if (typeof warning === 'string') process.stdout.write(`WARNING: ${warning}\n`);
 }
 
 function reviewSuffix(metadata: Record<string, unknown> | undefined): string {
@@ -193,10 +217,11 @@ function reviewSuffix(metadata: Record<string, unknown> | undefined): string {
 }
 
 function printInspection(
-  inspection: { task: { id: string; status: string; phase: string }; usage: unknown; timeline: TraceSpanRecord[] },
+  inspection: { task: { id: string; status: string; phase: string; metadata?: Record<string, unknown> }; usage: unknown; timeline: TraceSpanRecord[] },
   includeTimeline: boolean,
 ): void {
   process.stdout.write(`${inspection.task.id} ${inspection.task.status} ${inspection.task.phase}\n`);
+  printReviewWarning(inspection.task.metadata);
   process.stdout.write(`Usage: ${JSON.stringify(inspection.usage)}\n`);
   if (!includeTimeline) return;
   process.stdout.write('Timeline:\n');

@@ -47,6 +47,17 @@ pull_request:
     - security/**
     - auth/**
     - payment/**
+    # An agent must not change which commands run.
+    - harness.config.yml
+    - harness.config.yaml
+    - .ai-dispatcher.yml
+    - .ai-dispatcher.yaml
+
+# A change to authentication, permission, payment or secret code that routing gave no reviewer.
+# warn: recorded in the result, log and dashboard, no model call. enforce: calls the Claude
+# reviewer (more paid calls; the task stops if budget.claude.max_calls runs out). off: ignore.
+review:
+  force_on_sensitive_change: warn
 
 timeouts:
   claude_minutes: 15

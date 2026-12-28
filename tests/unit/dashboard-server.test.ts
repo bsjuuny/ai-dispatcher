@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -19,6 +19,7 @@ describe('dashboard server', () => {
     root = await mkdtemp(join(tmpdir(), 'ai-harness-dashboard-'));
     dashboard = await startDashboard(root, 0);
     const base = `http://127.0.0.1:${dashboard.port}`;
+    const fetch = await signIn(dashboard);
 
     const page = await fetch(base);
     expect(page.status).toBe(200);
@@ -42,7 +43,7 @@ describe('dashboard server', () => {
     expect(summary.config.jev['configured']).toBe(false);
     expect(summary.config.jev).not.toHaveProperty('apiKey');
 
-    await waitForTerminal(base, task.id);
+    await waitForTerminal(base, task.id, fetch);
 
     const detail = await fetch(`${base}/api/tasks/${task.id}`);
     const body = await detail.json() as { originalRequest: unknown; requestPolicy: string; timeline: Array<{ name: string }> };
@@ -63,6 +64,7 @@ describe('dashboard server', () => {
     root = await mkdtemp(join(tmpdir(), 'ai-harness-dashboard-'));
     dashboard = await startDashboard(root, 0);
     const base = `http://127.0.0.1:${dashboard.port}`;
+    const fetch = await signIn(dashboard);
     const csrf = csrfFrom(await (await fetch(base)).text());
     const response = await fetch(`http://127.0.0.1:${dashboard.port}/api/tasks`, {
       method: 'POST',
@@ -76,6 +78,7 @@ describe('dashboard server', () => {
     root = await mkdtemp(join(tmpdir(), 'ai-harness-dashboard-'));
     dashboard = await startDashboard(root, 0);
     const base = `http://127.0.0.1:${dashboard.port}`;
+    const fetch = await signIn(dashboard);
     const csrf = csrfFrom(await (await fetch(base)).text());
     const response = await fetch(`${base}/api/tasks`, {
       method: 'POST',
@@ -89,18 +92,23 @@ describe('dashboard server', () => {
     root = await mkdtemp(join(tmpdir(), 'ai-harness-dashboard-'));
     dashboard = await startDashboard(root, 0);
     const base = `http://127.0.0.1:${dashboard.port}`;
+    const fetch = await signIn(dashboard);
     const page = await (await fetch(base)).text();
     const csrf = csrfFrom(page);
     const overview = await (await fetch(`${base}/api/overview`)).json() as { config: Record<string, unknown> };
     const config = overview.config as { budget: { task: { max_retries: number } } } & Record<string, unknown>;
     config.budget.task.max_retries = 1;
+    // Edited in the file while the screen was open; the screen did not change it.
+    await writeFile(join(root, 'harness.config.yaml'), 'pull_request:\n  protected_paths:\n    - hand-edited/**\n');
     const response = await fetch(`${base}/api/settings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-harness-csrf': csrf },
       body: JSON.stringify(config),
     });
     expect(response.status).toBe(200);
-    expect((await response.json() as { budget: { task: { max_retries: number } } }).budget.task.max_retries).toBe(1);
+    const saved = await response.json() as { budget: { task: { max_retries: number } }; pull_request: { protected_paths: string[] } };
+    expect(saved.budget.task.max_retries).toBe(1);
+    expect(saved.pull_request.protected_paths).toContain('hand-edited/**');
   });
 });
 
@@ -110,7 +118,15 @@ function csrfFrom(page: string): string {
   return value;
 }
 
-async function waitForTerminal(base: string, taskId: string): Promise<void> {
+type Fetch = typeof globalThis.fetch;
+
+async function signIn(handle: DashboardHandle): Promise<Fetch> {
+  const link = await globalThis.fetch(`http://127.0.0.1:${handle.port}/?code=${handle.accessCode}`, { redirect: 'manual' });
+  const cookie = link.headers.get('set-cookie')!.split(';')[0]!;
+  return (input, init) => globalThis.fetch(input, { ...init, headers: { ...init?.headers, cookie } });
+}
+
+async function waitForTerminal(base: string, taskId: string, fetch: Fetch): Promise<void> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const response = await fetch(`${base}/api/tasks/${taskId}`);
     const detail = await response.json() as { task: { status: string } };

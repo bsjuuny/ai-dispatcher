@@ -76,7 +76,10 @@ export type DispatcherErrorCode =
   | 'BUDGET_EXCEEDED'
   | 'RESUME_CONTEXT_MISSING'
   | 'TASK_TIMEOUT'
-  | 'HUMAN_APPROVAL_REQUIRED';
+  | 'HUMAN_APPROVAL_REQUIRED'
+  | 'COMMAND_APPROVAL_REQUIRED'
+  | 'DUPLICATE_TASK'
+  | 'TASK_ABORTED';
 
 export type ErrorSeverity = 'info' | 'warning' | 'error' | 'fatal';
 

@@ -1,6 +1,6 @@
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { DispatcherError } from '../models/error.js';
 
 export interface WorkflowLease {
@@ -9,10 +9,18 @@ export interface WorkflowLease {
   path: string;
 }
 
+/** A request lease older than this is stale even if its process id is in use again. */
+const REQUEST_LEASE_MAX_MS = 24 * 60 * 60_000;
+/** Covers the moment between creating a lock file and writing its owner. */
+const UNWRITTEN_GRACE_MS = 30_000;
+
 export class WorkflowLeaseManager {
   private readonly directory: string;
+  private readonly project: string;
 
   constructor(projectRoot: string) {
+    const root = resolve(projectRoot);
+    this.project = process.platform === 'win32' ? root.toLowerCase() : root;
     this.directory = join(projectRoot, '.ai-harness', 'locks');
   }
 
@@ -44,6 +52,40 @@ export class WorkflowLeaseManager {
     throw locked(taskId, `Could not acquire workflow lease for ${taskId}.`);
   }
 
+  /**
+   * One running task per project and request. The exclusive file create decides
+   * between simultaneous callers, in this process or another.
+   */
+  acquireRequest(requestHash: string): WorkflowLease {
+    mkdirSync(this.directory, { recursive: true });
+    const key = createHash('sha256').update(`${this.project}\0${requestHash}`).digest('hex').slice(0, 32);
+    const path = join(this.directory, `request-${key}.lock`);
+    const token = randomUUID();
+    if (tryCreate(path, token)) return { taskId: key, token, path };
+    // Only the holder of the reclaim file may remove a stale lease.
+    const reclaim = `${path}.reclaim`;
+    if (ageMs(reclaim) > UNWRITTEN_GRACE_MS) removeIfPresent(reclaim);
+    if (tryCreate(reclaim, token)) {
+      try {
+        const owner = readOwner(path);
+        const stale = owner
+          ? !processIsAlive(owner.pid) || ageMs(path) > REQUEST_LEASE_MAX_MS
+          : ageMs(path) > UNWRITTEN_GRACE_MS;
+        if (stale) removeIfPresent(path);
+        if (tryCreate(path, token)) return { taskId: key, token, path };
+      } finally {
+        removeIfPresent(reclaim);
+      }
+    }
+    throw new DispatcherError({ code: 'DUPLICATE_TASK', message: `The same request is already running for this project. If it is not, delete ${path}`, retryable: false });
+  }
+
+  /** True while a live process holds the lease. */
+  isHeld(taskId: string): boolean {
+    const owner = readOwner(join(this.directory, `${taskId}.lock`));
+    return Boolean(owner && processIsAlive(owner.pid));
+  }
+
   release(lease: WorkflowLease): void {
     const owner = readOwner(lease.path);
     if (!owner || owner.token !== lease.token) return;
@@ -52,6 +94,33 @@ export class WorkflowLeaseManager {
     } catch (cause) {
       if (!isMissingError(cause)) throw cause;
     }
+  }
+}
+
+function tryCreate(path: string, token: string): boolean {
+  try {
+    writeFileSync(path, JSON.stringify({ token, pid: process.pid, acquiredAt: new Date().toISOString() }), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    return true;
+  } catch (cause) {
+    if (isExistsError(cause)) return false;
+    throw cause;
+  }
+}
+
+/** Zero when the file does not exist. */
+function ageMs(path: string): number {
+  try {
+    return Date.now() - statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+function removeIfPresent(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (cause) {
+    if (!isMissingError(cause)) throw cause;
   }
 }
 

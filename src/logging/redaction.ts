@@ -9,6 +9,10 @@ const SECRET_PATTERNS: RegExp[] = [
   // OpenAI/Anthropic-style API key. Anthropic keys have hyphenated segments
   // (sk-ant-api03-...), so the body allows `-`/`_`, not just alphanumerics.
   /sk-[A-Za-z0-9_-]{20,}/g,
+  /AIza[0-9A-Za-z_-]{20,}/g, // Google API key
+  /\b\d{8,10}:[A-Za-z0-9_-]{30,}/g, // Telegram bot token
+  /xox[abposr]-[A-Za-z0-9-]{10,}/g, // Slack token
+  /\bsk_(?:live|test)_[A-Za-z0-9]{16,}/g,
   /gh[pousr]_[A-Za-z0-9]{20,}/g, // GitHub token (ghp_/gho_/ghu_/ghs_/ghr_)
   /github_pat_[A-Za-z0-9_]{20,}/g, // GitHub fine-grained PAT
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWT-shaped
@@ -16,7 +20,7 @@ const SECRET_PATTERNS: RegExp[] = [
   // .env-style secret lines. No leading `\b` before the keyword - real env vars are
   // almost always prefixed (DB_PASSWORD, MY_API_KEY), and `\b` does not match
   // between two word characters like the `_` before PASSWORD in DB_PASSWORD.
-  /[A-Z0-9_]*(PASSWORD|TOKEN|SECRET|API_KEY|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*\S+/gi,
+  /(?<![A-Z0-9_])[A-Z0-9_]*(PASSWORD|TOKEN|SECRET|API_KEY|PRIVATE_KEY)[A-Z0-9_]*\s*=\s*\S+/gi,
 ];
 
 const REDACTED_PLACEHOLDER = '[REDACTED]';

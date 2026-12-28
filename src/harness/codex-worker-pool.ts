@@ -1,5 +1,6 @@
 import type { AgentRuntime } from './agent-runtime.js';
 import { isDispatcherError } from '../models/error.js';
+import { DATA_NOTICE, dataBlock } from '../safety/data-block.js';
 import { DagScheduler, type DagTask, type DagTaskSnapshot } from './dag-scheduler.js';
 
 export interface CodexWorkAssignment {
@@ -71,9 +72,13 @@ export class CodexWorkerPool {
 
 function buildCodexPrompt(task: DagTask): string {
   return [
-    `Implement DAG task ${task.id}: ${task.title}`,
-    task.description,
-    `Expected files: ${task.files.length ? task.files.join(', ') : 'discover the minimal relevant files'}`,
+    `Implement DAG task ${task.id}.`,
+    dataBlock('subtask', [
+      `Title: ${task.title}`,
+      task.description,
+      `Expected files: ${task.files.length ? task.files.join(', ') : 'discover the minimal relevant files'}`,
+    ].join('\n')),
+    DATA_NOTICE,
     'Work only in this assigned worktree. Do not change architecture decisions, disable tests, or make unrelated changes.',
     'Add or update tests appropriate to this subtask and report the commands run.',
   ].join('\n');

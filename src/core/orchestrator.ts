@@ -60,6 +60,8 @@ export interface OrchestratorDeps {
   usageStore: UsageStore;
   auditLogger: AuditLogger;
   config: DispatcherConfig;
+  /** Throws COMMAND_APPROVAL_REQUIRED before anything runs for unapproved repository commands. */
+  requireCommandApproval?: (workingDirectory: string, project: Awaited<ReturnType<typeof buildTaskContext>>['project']) => void;
 }
 
 export interface TaskOutcome {
@@ -132,6 +134,9 @@ export class Orchestrator {
       await audit.record(task.id, 'task.completed', { verdict: 'SUCCESS', dryRun: true });
       return { task, routing, attempts: [], verdict: 'SUCCESS', changeDisposition: 'planned' };
     }
+
+    // Before any provider call, so an unapproved repository costs nothing.
+    if (CODE_CHANGING_COMMANDS.has(task.command)) this.deps.requireCommandApproval?.(task.workingDirectory, context.project);
 
     task.status = transition(task.status, 'running', { taskId: task.id });
 
@@ -257,7 +262,8 @@ export class Orchestrator {
 
       const evidence: CompletionEvidence = {
         autoApplyEnabled: this.deps.config.safety.autoApply.enabled,
-        requireIndependentReview: this.deps.config.safety.autoApply.requireIndependentReview,
+        // A high-risk change is never auto-applied on a self-review, whatever the setting says.
+        requireIndependentReview: this.deps.config.safety.autoApply.requireIndependentReview || risk.level === 'HIGH',
         independentReview: outcome.review?.independentReview ?? false,
         validationPassed: outcome.validation?.passed ?? false,
         validationVerified: outcome.validation !== undefined && validationStatus(outcome.validation) === 'passed',
@@ -686,6 +692,8 @@ export class Orchestrator {
       project,
       protectedPaths: this.deps.config.safety.protectedPaths,
       commandOverrides: this.deps.config.validation.commands,
+      // The agent has worked by now, so what the commands would run is checked again.
+      beforeCommand: () => this.deps.requireCommandApproval?.(task.workingDirectory, project),
     });
   }
 

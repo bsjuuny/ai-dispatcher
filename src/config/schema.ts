@@ -210,7 +210,11 @@ const AutoApplySchema = z.object({
 });
 
 const SafetySchema = z.object({
-  protectedPaths: z.array(z.string()).default(['.env', 'secrets/', 'production.yml']),
+  protectedPaths: z.array(z.string()).default([
+    '.env', 'secrets/', 'production.yml',
+    // These decide which commands run.
+    '.ai-dispatcher.yml', '.ai-dispatcher.yaml', 'harness.config.yml', 'harness.config.yaml',
+  ]),
   workspaceIsolation: WorkspaceIsolationSchema.default(WorkspaceIsolationSchema.parse({})),
   blastRadius: BlastRadiusSchema.default(BlastRadiusSchema.parse({})),
   autoApply: AutoApplySchema.default(AutoApplySchema.parse({})),

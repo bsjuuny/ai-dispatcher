@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { maskText } from '../logging/pii-guard.mjs';
 import { scrubSecrets } from '../logging/redaction.js';
 
 export class HarnessTaskLog {
@@ -26,6 +27,6 @@ export class HarnessTaskLog {
   private write(taskId: string, name: string, value: Record<string, unknown>): void {
     const path = this.path(taskId, name);
     mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, `${scrubSecrets(JSON.stringify(value))}\n`, { encoding: 'utf8', mode: 0o600 });
+    appendFileSync(path, `${maskText(scrubSecrets(JSON.stringify(value)))}\n`, { encoding: 'utf8', mode: 0o600 });
   }
 }

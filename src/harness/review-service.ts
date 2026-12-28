@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import { scrubSecrets } from '../logging/redaction.js';
+import { maskOutbound } from '../logging/outbound.js';
 import { DispatcherError } from '../models/error.js';
 import type { AgentRuntime } from './agent-runtime.js';
 import type { QualityGateResult } from './quality-gate.js';
+import { DATA_NOTICE, dataBlock } from '../safety/data-block.js';
 import { binaryFilesIn, splitPatch } from '../review/diff-parts.js';
 
 // Herdr passes the prompt through argv and rejects anything over 16 KiB.
@@ -36,6 +38,8 @@ export interface SkippedReview {
   verdict: 'SKIPPED';
   issues: ClaudeReview['issues'];
   reason: string;
+  /** Set when a sensitive change went unreviewed. */
+  warning?: string;
 }
 
 export type HarnessReview = ClaudeReview | SkippedReview;
@@ -69,18 +73,20 @@ export class ClaudeReviewerService {
         output: stage.outputExcerpt === undefined ? undefined : clip(stage.outputExcerpt, excerptBytes),
       })),
     };
-    const head = [
+    // Masked before splitting: masking can make text longer than it was.
+    const head = maskOutbound([
       'You are the independent Claude Reviewer. Do not modify files.',
       'Return only JSON: {"verdict":"APPROVE|REVISE","issues":[{"severity":"low|medium|high|critical","category":"requirement|correctness|regression|security|concurrency|error-handling|maintainability|complexity|tests|unrelated","message":string,"file"?:string}]}',
       'Review requirement coverage, correctness, regression risk, security, concurrency, error handling, maintainability, unnecessary complexity, missing tests, and unrelated changes.',
       `Requirement: ${clippedRequirement}${clippedRequirement === requirement ? '' : ' [requirement truncated]'}`,
       `Changed files (${input.changedFiles.length}): ${fileList(input.changedFiles)}`,
-      `Quality: ${JSON.stringify(quality)}`,
-    ].join('\n');
+      `Quality:\n${dataBlock('check-output', JSON.stringify(quality))}`,
+      DATA_NOTICE,
+    ].join('\n'));
 
-    const diff = scrubSecrets(input.diff);
-    // 300 bytes are reserved for the part notice and labels.
-    const parts = splitPatch(diff, MAX_PROMPT_BYTES - Buffer.byteLength(head) - 300);
+    const diff = maskOutbound(input.diff);
+    // 400 bytes are reserved for the part notice and labels.
+    const parts = splitPatch(diff, MAX_PROMPT_BYTES - Buffer.byteLength(head) - 400);
     if (parts.length > 1 && input.maxCalls !== undefined && parts.length > input.maxCalls) {
       throw new DispatcherError({
         code: 'REVIEW_INCOMPLETE',
@@ -102,7 +108,7 @@ export class ClaudeReviewerService {
         kind: 'claude',
         workingDirectory: input.workingDirectory,
         timeoutMs: input.timeoutMs,
-        prompt: `${head}\n${notice}Diff: ${part}`,
+        prompt: `${head}\n${notice}Diff:\n${dataBlock('diff', part)}`,
       });
       const review = parseReview(result.output);
       if (review.verdict === 'REVISE') verdict = 'REVISE';
@@ -138,7 +144,12 @@ function fileList(files: string[]): string {
   return `${JSON.stringify(files.slice(0, shown))}${rest > 0 ? ` (+${rest} more; every file appears in the diff)` : ''}`;
 }
 
-export function parseReview(output: string): ClaudeReview {
+export function parseReview(screen: string): ClaudeReview {
+  // The screen may still show the prompt; JSON quoted inside its data blocks is not the answer.
+  const echoed = screen.lastIndexOf('<<<END_DATA>>>');
+  let output = echoed < 0 ? screen : screen.slice(echoed + '<<<END_DATA>>>'.length);
+  // A block that opens and never closes is the prompt still on screen, not an answer.
+  if (/<<<BEGIN_DATA [\w-]+>>>/.test(output)) output = '';
   const start = output.indexOf('{');
   const end = output.lastIndexOf('}');
   try {

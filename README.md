@@ -31,7 +31,7 @@ An AI agent saying "done" is not evidence that the change works. Running several
 | Harness: the reviewed content is what gets committed | Tested | Commit is refused if the worktree changed after review |
 | Auto-apply safety gate | Tested | Off by default |
 | Offline mock demo (`pnpm demo`) | Tested | |
-| Local dashboard | Tested (unit) | Loopback only, reads are unauthenticated |
+| Local dashboard | Tested (unit) | Loopback only, needs the one-time access link |
 | Claude Code / Codex invocation | Not verified live | Command building and output parsing are tested |
 | Ollama | Partly verified | Detection and model listing; generation tests are opt-in |
 | llama.cpp, OpenAI-compatible servers | Not verified live | Mocked tests only |
@@ -102,9 +102,9 @@ Some contract tests are skipped unless the corresponding CLI or local model is a
 
 The most important ones; the full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the trust model in [SECURITY.md](SECURITY.md).
 
-- Not a sandbox: quality commands run AI-written code with your user rights and environment variables.
+- Not a sandbox: approved quality commands run AI-written code with your user rights. They get a short list of environment variables, but can read your files and use the network. Approval covers the command lines, package scripts, lock files and settings files, not test sources.
 - Configuration inside the target repository chooses what gets executed. Do not run this on repositories you do not trust.
-- The Harness starts agents with your CLI's own permission defaults; "do not modify files" for its architect and reviewer is only an instruction.
+- The Harness starts Claude agents in plan mode and Codex agents with `-a never -s workspace-write` (not verified against a live run). An agent already running under the same name keeps its old flags, `git push` is not denied, and provider processes and agents still see your environment variables.
 - With auto-apply off (the default), a successful `fix`/`implement` is reported as `BLOCKED_BY_POLICY` and the worktree is deleted, so the generated change is not kept.
 
 ## License
@@ -114,7 +114,7 @@ The most important ones; the full list is in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) 
 ## Roadmap (planned, not implemented)
 
 - Keep the withheld patch of a blocked run.
-- Restrict Harness agent permissions per role.
+- Deny `git push` and network access for Harness agents, and isolate check commands in a container.
 - Live end-to-end verification with recorded evidence; Linux CI; dependency updates.
 
 ## Contributing
@@ -157,6 +157,8 @@ Credentials and tokens are never placed in `harness.config.yaml`; provider CLIs 
 Create `harness.config.yaml` (see [`harness.config.example.yaml`](harness.config.example.yaml)), then run:
 
 ```bash
+harness approve --project .                  # shows the commands this repository defines
+harness approve --project . --confirm <hash>
 harness run "Fix login token refresh bug" --project .
 harness status TASK-001 --project .
 harness diff TASK-001 --project .
@@ -183,6 +185,7 @@ harness inspect TASK-001 [--project .] [--timeline] [--json]
 harness diagnose TASK-001 [--project .] [--output .ai-harness/diagnostics/task.json] [--json]
 harness cleanup TASK-001 [--project .]
 harness doctor [--project .] [--json]
+harness approve [--project .] [--confirm <hash>]
 harness dashboard [--project .] [--port 4321]
 ```
 
@@ -220,7 +223,7 @@ State and structured artifacts live under `.ai-harness/`. Raw task requests are 
 harness dashboard --project . --port 4321
 ```
 
-Open `http://127.0.0.1:4321`. The dependency-free TypeScript/Node dashboard reuses this repository's stack rather than introducing Next.js. It provides Overview, Tasks, Task Detail, Agents, Usage, and Settings views; task detail includes a persisted workflow/phase/agent timeline, progress, worktrees, changed files, diff, logs, quality/review/final-gate evidence, PR, and CI. `harness inspect TASK-001 --timeline` prints the same correlation data in the terminal. `harness diagnose TASK-001` exports a bounded JSON bundle under `.ai-harness/diagnostics/`; it excludes raw requests, raw agent responses, environment values, and the absolute project-root path. Daily/weekly call totals and retry overhead are derived from persisted telemetry. Settings are validated and atomically saved to `harness.config.yaml`. SSE updates every three seconds from leased in-flight agent activity. Mutating requests require a per-process CSRF token and a loopback Host. The common actions are Run, Retry, and Merge. Merge remains disabled until required GitHub checks pass, is pinned to the reviewed commit SHA, is re-read after the merge command to verify the exact revision reached `MERGED`, and always requires an explicit browser confirmation. The merge intent is persisted before the GitHub action, so `harness resume TASK-001` can reconcile an exact already-merged revision after a crash without merging anything new. V4 rejects `auto_merge: true` and never performs production deployment.
+Open the one-time access link the command prints. The dependency-free TypeScript/Node dashboard reuses this repository's stack rather than introducing Next.js. It provides Overview, Tasks, Task Detail, Agents, Usage, and Settings views; task detail includes a persisted workflow/phase/agent timeline, progress, worktrees, changed files, diff, logs, quality/review/final-gate evidence, PR, and CI. `harness inspect TASK-001 --timeline` prints the same correlation data in the terminal. `harness diagnose TASK-001` exports a bounded JSON bundle under `.ai-harness/diagnostics/`; it excludes raw requests, raw agent responses, environment values, and the absolute project-root path. Daily/weekly call totals and retry overhead are derived from persisted telemetry. Settings are validated and atomically saved to `harness.config.yaml`. SSE updates every three seconds from leased in-flight agent activity. Mutating requests require a per-process CSRF token and a loopback Host. The common actions are Run, Retry, and Merge. Merge remains disabled until required GitHub checks pass, is pinned to the reviewed commit SHA, is re-read after the merge command to verify the exact revision reached `MERGED`, and always requires an explicit browser confirmation. The merge intent is persisted before the GitHub action, so `harness resume TASK-001` can reconcile an exact already-merged revision after a crash without merging anything new. V4 rejects `auto_merge: true` and never performs production deployment.
 
 Before each subtask commit and again before the final integration commit, the Harness rejects test deletion (including rename-based deletion), newly introduced test skip/todo constructs, and changes outside a non-empty DAG file ownership list. Subtask quality failures enter a bounded same-worktree Codex repair loop. Per-task workflow lock files and expiring SQLite agent leases recover safely after process crashes instead of leaving permanent budget reservations. An explicit abort remains terminal even if an in-flight operation reports a later failure or wait state.
 
@@ -240,7 +243,7 @@ CLI / Dashboard
   -> explicit human merge gate
 ```
 
-The reviewer runs for complex tasks and for high-risk ones; for trivial and low-risk tasks it is skipped and recorded as `SKIPPED`, not as an approval. When it runs, it is a separate Herdr agent, is shown the staged tree that will be committed (in several parts when it does not fit one prompt; if that needs more calls than `budget.claude.max_calls` leaves, the task stops with `REVIEW_INCOMPLETE`), and receives only the requirement, diff, changed files, and quality evidence—not the Architect conversation. The safety layer rejects force push, protected-branch delivery, unsafe automatic conflict resolution, shell operators in quality commands, oversized Herdr argv prompts, and CI-bypassing merge attempts. Commits that touch `pull_request.protected_paths` (by default `.github/**`, `infra/**`, `terraform/**`, `database/migrations/**`, `security/**`, `auth/**`, `payment/**`) are refused with `SAFETY_POLICY_VIOLATION`; edit the list, or set it to `[]`, to allow such changes. Auto-merge is not executed by V4.
+The reviewer runs for complex tasks and for high-risk ones; for trivial and low-risk tasks it is skipped and recorded as `SKIPPED`, not as an approval. If a skipped change touches authentication, permission, payment or secret files or lines, the run, log and dashboard show a warning; no reviewer is called unless `review.force_on_sensitive_change` is `enforce` (default `warn`, `off` to silence). When it runs, it is a separate Herdr agent, is shown the staged tree that will be committed (in several parts when it does not fit one prompt; if that needs more calls than `budget.claude.max_calls` leaves, the task stops with `REVIEW_INCOMPLETE`), and receives only the requirement, diff, changed files, and quality evidence—not the Architect conversation. The safety layer rejects force push, protected-branch delivery, unsafe automatic conflict resolution, shell operators in quality commands, oversized Herdr argv prompts, and CI-bypassing merge attempts. Commits that touch `pull_request.protected_paths` (by default `.github/**`, `infra/**`, `terraform/**`, `database/migrations/**`, `security/**`, `auth/**`, `payment/**`) are refused with `SAFETY_POLICY_VIOLATION`; edit the list, or set it to `[]`, to allow such changes. Auto-merge is not executed by V4.
 
 #### Troubleshooting
 

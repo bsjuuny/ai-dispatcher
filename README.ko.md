@@ -33,7 +33,7 @@ AI가 "됐다"고 말하는 것은 동작한다는 증거가 아닙니다. 에�
 | Harness: 리뷰한 내용 그대로 커밋 | 테스트됨 | 리뷰 뒤 worktree가 바뀌면 커밋 거부 |
 | Auto-Apply Safety Gate | 테스트됨 | 기본 꺼짐 |
 | 오프라인 mock 데모(`pnpm demo`) | 테스트됨 | |
-| 로컬 대시보드 | 단위 테스트 | loopback 전용, 조회는 인증 없음 |
+| 로컬 대시보드 | 단위 테스트 | loopback 전용, 일회용 접속 링크 필요 |
 | Claude Code / Codex 호출 | 실동작 미검증 | 명령 조립과 출력 파싱은 테스트됨 |
 | Ollama | 일부 검증 | 감지와 모델 목록. 생성 테스트는 선택 실행 |
 | llama.cpp, OpenAI-compatible | 실동작 미검증 | mock 테스트만 |
@@ -104,9 +104,9 @@ pnpm test
 
 중요한 것만 적습니다. 전체 목록은 [KNOWN_ISSUES.md](KNOWN_ISSUES.md), 신뢰 모델은 [SECURITY.md](SECURITY.md)(둘 다 영문)에 있습니다.
 
-- 샌드박스가 아닙니다. 품질 명령은 AI가 쓴 코드를 사용자 권한과 환경변수 그대로 실행합니다.
+- 샌드박스가 아닙니다. 승인한 품질 명령은 AI가 쓴 코드를 사용자 권한으로 실행합니다. 환경변수는 일부만 전달되지만 파일 접근과 네트워크 사용은 막지 않습니다. 승인은 명령줄, package 스크립트, 잠금 파일, 설정 파일까지만 확인하고 테스트 소스는 확인하지 않습니다.
 - 대상 저장소 안의 설정 파일이 실행할 명령을 정합니다. 신뢰하지 않는 저장소에서 실행하지 마세요.
-- Harness는 에이전트를 CLI의 기본 권한 설정으로 실행합니다. 설계자·리뷰어의 "파일 수정 금지"는 지시문일 뿐입니다.
+- Harness는 Claude 에이전트를 plan 모드로, Codex 에이전트를 `-a never -s workspace-write` 로 실행합니다(실제 실행으로는 미확인). 같은 이름으로 이미 떠 있는 에이전트는 예전 권한을 유지하고, `git push` 는 거부하지 않으며, provider 프로세스와 에이전트는 환경변수를 그대로 봅니다.
 - auto-apply가 꺼진 기본 상태에서는 성공한 `fix`/`implement`도 `BLOCKED_BY_POLICY`가 되고 worktree가 삭제되어 생성된 변경이 남지 않습니다.
 
 ## 라이선스
@@ -116,7 +116,7 @@ pnpm test
 ## 로드맵 (계획, 미구현)
 
 - 차단된 실행의 patch 보존.
-- Harness 에이전트의 역할별 권한 제한.
+- Harness 에이전트의 `git push`·네트워크 차단, 검증 명령의 컨테이너 격리.
 - 증거를 남기는 실동작 end-to-end 검증, Linux CI, 의존성 갱신.
 
 ## 기여
@@ -224,6 +224,7 @@ Harness 작업은 SQLite에 workflow/phase/agent span을 연결해서 저장합�
 작업의 병목과 재시도 위치는 다음 명령으로 확인할 수 있습니다.
 
 ```bash
+harness approve --project .   # 저장소가 정한 명령 확인 후 --confirm <hash> 로 승인
 harness inspect TASK-001 --project . --timeline
 harness inspect TASK-001 --project . --json
 harness diagnose TASK-001 --project .
@@ -422,6 +423,14 @@ local:
 로컬 completion API에 자체 tool calling이 없어도 됩니다. `fix`/`implement`에서는 모델이 JSON Schema로 제한된 파일 목록·읽기·검색·정확 치환·쓰기 action을 하나씩 선택하고 dispatcher가 격리 worktree 안에서 실행합니다. 경로 탈출과 `.git`·`.dispatcher`·dependency 접근을 막고, 현재 파일을 읽지 않은 쓰기와 동일 변경 반복을 거부하며, 이후 기존 build/lint/test·fix-loop·review·Auto-Apply gate를 그대로 통과시킵니다. Ollama·llama.cpp·OpenAI-compatible 서버가 모두 같은 코딩 루프를 사용합니다.
 
 LM Studio·vLLM·LocalAI·text-generation-webui처럼 OpenAI API를 제공하는 로컬 서버는 `local.runtimes.openai-compatible`을 활성화하고 profile에 `runtime: openai-compatible`을 지정하면 됩니다. 전용 프로토콜만 제공하는 런타임도 `detect/list/generate`를 구현한 `LocalRuntimeAdapter` 하나만 추가하면 동일한 자율 코딩 루프를 재사용합니다.
+
+### 저장소 명령 승인과 사용자 설정
+
+저장소 설정이나 package 스크립트에서 나온 검증 명령은 `ai-dispatcher approve`(Harness 는 `harness approve`)로 승인한 뒤에만 실행됩니다. 명령이 바뀌면 다시 승인해야 합니다. 검증 명령에는 일부 환경변수만 전달됩니다.
+
+권한을 넓히는 값은 저장소가 아니라 `~/.ai-dispatcher/user.json` 에서만 정합니다. 항목은 [SECURITY.md](SECURITY.md#user-settings)를 참고하세요. 오래된 실행 기록은 `ai-dispatcher prune --days <n>` 으로 건수를 확인하고 `--apply` 를 붙여 지웁니다.
+
+Harness 는 라우팅이 reviewer 를 생략한 작업이 인증·권한·결제·비밀값 관련 파일이나 줄을 바꾸면 결과·로그·대시보드에 경고를 남깁니다. 기본값(`warn`)에서는 **아무 reviewer 도 그 변경을 보지 않습니다.** `harness.config.yaml` 의 `review.force_on_sensitive_change` 를 `enforce` 로 두면 Claude 검토를 호출하고(유료 호출 증가), `off` 로 두면 경고도 하지 않습니다.
 
 ### 검증과 fix loop
 

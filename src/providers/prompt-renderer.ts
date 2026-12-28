@@ -1,5 +1,6 @@
 import type { DispatcherTask } from '../models/task.js';
 import type { TaskContext } from '../models/context.js';
+import { DATA_NOTICE, dataBlock } from '../safety/data-block.js';
 
 /**
  * Composes the final text sent to a provider from the task specification and the
@@ -42,7 +43,7 @@ export function renderTaskPrompt(task: DispatcherTask, context: TaskContext): st
 
   if (context.memorySnippets?.length) {
     sections.push(
-      `## Project Memory\n${context.memorySnippets.map((m) => `- ${m.summary}${m.path ? ` (${m.path})` : ''}`).join('\n')}`,
+      `## Project Memory\n${dataBlock('project-memory', context.memorySnippets.map((m) => `- ${m.summary}${m.path ? ` (${m.path})` : ''}`).join('\n'))}`,
     );
   }
 
@@ -53,12 +54,12 @@ export function renderTaskPrompt(task: DispatcherTask, context: TaskContext): st
       const body = wa.windows
         .map((w) => `--- lines ${w.startLine}-${w.endLine} (${w.reason}) ---\n${w.text}`)
         .join('\n\n');
-      sections.push(`${header}\n${body}`);
+      sections.push(`${header}\n${dataBlock('attachment', body)}`);
     }
   } else if (context.attachments?.length) {
     for (const attachment of context.attachments) {
       if (!attachment.content) continue;
-      sections.push(`## Attachment: ${attachment.name ?? attachment.id}\n${attachment.content}`);
+      sections.push(`## Attachment: ${attachment.name ?? attachment.id}\n${dataBlock('attachment', attachment.content)}`);
     }
   }
 
@@ -67,7 +68,7 @@ export function renderTaskPrompt(task: DispatcherTask, context: TaskContext): st
     if (last && !last.passed) {
       const failedStage = last.stages.find((s) => !s.passed);
       sections.push(
-        `## Previous Validation Failure (${last.failedStage ?? 'unknown stage'})\n${failedStage?.outputExcerpt ?? ''}`,
+        `## Previous Validation Failure (${last.failedStage ?? 'unknown stage'})\n${dataBlock('check-output', failedStage?.outputExcerpt ?? '')}`,
       );
     }
   }
@@ -78,9 +79,11 @@ export function renderTaskPrompt(task: DispatcherTask, context: TaskContext): st
       const findings = last.findings
         .map((f) => `- [${f.severity}] ${f.category}: ${f.message}${f.file ? ` (${f.file})` : ''}`)
         .join('\n');
-      sections.push(`## Previous Review Findings (from ${last.reviewer})\n${findings}`);
+      sections.push(`## Previous Review Findings (from ${last.reviewer})\n${dataBlock('review-findings', findings)}`);
     }
   }
+
+  if (sections.some((section) => section.includes('<<<BEGIN_DATA'))) sections.push(DATA_NOTICE);
 
   return sections.join('\n\n');
 }

@@ -1,4 +1,5 @@
 import { DispatcherError } from '../models/error.js';
+import { maskOutbound } from '../logging/outbound.js';
 import { safeHttpFetch } from '../providers/http-client.js';
 
 export interface JevChoiceQuestion {
@@ -32,7 +33,11 @@ export interface JevDecisionClient {
   decide(state: Record<string, unknown>, questions: Record<string, JevQuestion>): Promise<JevDecisionResult>;
 }
 
+/** Origins that may receive the Jev key unless the user's home settings add more. */
+export const DEFAULT_JEV_ORIGINS: readonly string[] = ['https://www.jevai.org', 'https://jevai.org'];
+
 export interface HttpJevDecisionClientConfig {
+  allowedOrigins?: readonly string[];
   endpoint: string;
   apiKey?: string;
   model: string;
@@ -63,9 +68,9 @@ export class HttpJevDecisionClient implements JevDecisionClient {
       response = await safeHttpFetch(this.endpoint, {
         method: 'POST',
         headers: { authorization: `Bearer ${this.config.apiKey}` },
-        body: { model: this.config.model, state, questions },
+        body: { model: this.config.model, state: maskStrings(state), questions },
         timeoutMs: this.config.timeoutMs,
-        allowedOrigins: [this.endpoint.origin],
+        allowedOrigins: this.config.allowedOrigins ?? DEFAULT_JEV_ORIGINS,
       });
     } catch (cause) {
       if (cause instanceof DispatcherError) throw cause;
@@ -85,6 +90,13 @@ export class HttpJevDecisionClient implements JevDecisionClient {
     }
     return parseDecisionResponse(response.json);
   }
+}
+
+function maskStrings(value: unknown): unknown {
+  if (typeof value === 'string') return maskOutbound(value);
+  if (Array.isArray(value)) return value.map(maskStrings);
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, maskStrings(entry)]));
+  return value;
 }
 
 function validateEndpoint(endpoint: string): URL {
