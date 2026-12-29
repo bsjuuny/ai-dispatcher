@@ -243,6 +243,47 @@ it('identifies session records, phone numbers, credentials and private paths', (
   ]);
 });
 
+it('reports a home directory only where the path starts', () => {
+  const policy = {
+    profile: 'personal' as const,
+    blockedTerms: [],
+    workEmailDomains: [],
+    pushTargets: [],
+    reviewedBlobs: [],
+  };
+  const home = '/home/';
+  const users = '/Users/';
+  const clean = new PrivacyScan(policy);
+  clean.text(
+    [
+      "import Hero from '@/components" + home + "Hero';",
+      "import Index from './pages" + home + "index';",
+      "import Card from '../views" + home + "Card';",
+      'src/app' + home + 'page.tsx',
+      'https://example.test/docs' + home + 'guide',
+      '~' + home + 'notes.md',
+      'web/admin' + users + 'list.tsx',
+    ].join('\n'),
+    'file',
+  );
+  expect(clean.report.findings).toEqual([]);
+  const paths = [
+    home + 'fixture/project',
+    'cwd="' + home + 'fixture/project"',
+    'cwd=' + home + 'fixture',
+    'host:' + home + 'fixture/app',
+    'file://' + home + 'fixture/app',
+    'open(' + users + 'fixture/dev)',
+    'C:' + '\\Users\\fixture\\dev',
+    'D:/' + 'workspace/status',
+  ];
+  const scan = new PrivacyScan(policy);
+  scan.text(paths.join('\n'), 'file');
+  expect(scan.report.findings.map((f) => [f.category, f.level])).toEqual(
+    paths.map(() => ['local-path', 'REVIEW']),
+  );
+});
+
 it('separates credentials from environment references, identifiers, Git URLs and images', () => {
   const scan = new PrivacyScan({
     profile: 'personal',

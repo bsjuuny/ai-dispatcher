@@ -140,9 +140,11 @@ const blocked: Array<[string, RegExp]> = [
   ],
 ];
 const review: Array<[string, RegExp]> = [
+  // A home directory is reported only where the path starts. After a path character it
+  // is a folder that happens to be named home, as in an import alias or a relative path.
   [
     'local-path',
-    /(?:[A-Z]:[\\/]+Users[\\/]+|\/(?:home|Users)\/)[^\\/\s"']+|\b[A-Z]:[\\/](?![\\/])[\w.-]+[\\/]+/i,
+    /(?:[A-Z]:[\\/]+Users[\\/]+|(?<![\w.@~-])\/(?:home|Users)\/)[^\\/\s"']+|\b[A-Z]:[\\/](?![\\/])[\w.-]+[\\/]+/i,
   ],
   [
     'internal-host',
