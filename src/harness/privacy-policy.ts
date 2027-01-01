@@ -146,9 +146,11 @@ const review: Array<[string, RegExp]> = [
     'local-path',
     /(?:[A-Z]:[\\/]+Users[\\/]+|(?<![\w.@~-])\/(?:home|Users)\/)[^\\/\s"']+|\b[A-Z]:[\\/](?![\\/])[\w.-]+[\\/]+/i,
   ],
+  // A host name is read from where its run of name characters starts, so that a dotenv
+  // file name such as `.env.local` is recognised as a whole and left out.
   [
     'internal-host',
-    /\b(?:(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}|[\w.-]+\.(?:internal|corp|local))\b/i,
+    /\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b|(?<![\w.-])(?!\.env(?:\.[\w-]+)+(?![\w.-]))[\w.-]+\.(?:internal|corp|local)\b/i,
   ],
   [
     'usage-record',
@@ -221,7 +223,12 @@ function assignmentRisk(line: string, source: boolean): string | undefined {
       continue;
     if (match[4] && source) {
       if (/^(?:await$|[a-z_$][\w$]*(?:\??\.[\w$]+)*(?:\(|\[)|[=><])/i.test(value)) continue;
-      if (/^[a-z_$][\w$]*(?:\??\.[\w$]+)*$/i.test(value) && !/^[A-Z0-9_]+$/.test(key)) continue;
+      if (/^[a-z_$][\w$]*(?:\??\.[\w$]+)*$/i.test(value)) {
+        // 이름이 전부 대문자면 설정 파일식 대입(KEY=값)일 수 있어 잡는다. const·let·var 선언에서는
+        // 따옴표 없는 값이 문법상 다른 변수의 참조일 수밖에 없으므로 대문자 이름도 통과시킨다.
+        const declared = /(?:^|[\s;{(])(?:const|let|var)\s+$/.test(line.slice(0, match.index));
+        if (declared || !/^[A-Z0-9_]+$/.test(key)) continue;
+      }
     }
     const session = /(?:session|thread|conversation)[_-]?id$/i.test(key);
     if (value.length >= (session ? 12 : 4)) return session ? 'session' : 'credential';

@@ -284,6 +284,80 @@ it('reports a home directory only where the path starts', () => {
   );
 });
 
+it('does not read a dotenv file name as an internal host', () => {
+  const policy = {
+    profile: 'personal' as const,
+    blockedTerms: [],
+    workEmailDomains: [],
+    pushTargets: [],
+    reviewedBlobs: [],
+  };
+  const dotenv = '.' + 'env';
+  const local = '.' + 'local';
+  const clean = new PrivacyScan(policy);
+  clean.text(
+    [
+      "const envFile = path.join(dir, '" + dotenv + local + "');",
+      "test('" + dotenv + local + " loading is shared', () => {",
+      'config/' + dotenv + '.development' + local,
+      'cp ' + dotenv + '.example ' + dotenv + '.test' + local,
+    ].join('\n'),
+    'file',
+  );
+  expect(clean.report.findings).toEqual([]);
+  const hosts = [
+    'nas' + local,
+    'http://build-01' + local + ':8080/status',
+    'db.team' + '.internal',
+    'wiki' + '.corp',
+    'cookie domain=.apps' + '.corp',
+    'app' + dotenv + local,
+    ['192', '168', '0', '10'].join('.'),
+    'proxy=' + ['10', '0', '0', '1'].join('.') + ':3128',
+  ];
+  const scan = new PrivacyScan(policy);
+  scan.text(hosts.join('\n'), 'file');
+  expect(scan.report.findings.map((f) => [f.category, f.level])).toEqual(
+    hosts.map(() => ['internal-host', 'REVIEW']),
+  );
+});
+
+it('treats an unquoted value in a const, let or var declaration as a reference', () => {
+  const policy = {
+    profile: 'personal' as const,
+    blockedTerms: [],
+    workEmailDomains: [],
+    pushTargets: [],
+    reviewedBlobs: [],
+  };
+  const name = ['API', 'KEY'].join('_');
+  const clean = new PrivacyScan(policy);
+  clean.text(
+    [
+      'const ' + name + ' = API_CONFIG.kindergartenKey;',
+      'const CHILDCARE_' + name + ' = config.childcareKey;',
+      'export const SERVICE_TOKEN = loadedToken;',
+      '  let ' + name + ' = options?.apiKey;',
+      'for (var AUTH_TOKEN = initialToken; ;) {',
+    ].join('\n'),
+    'file',
+    false,
+    true,
+  );
+  expect(clean.report.findings).toEqual([]);
+  const literal = 'v'.repeat(12);
+  const lines = [
+    name + '=' + literal,
+    name + ' = settings.' + literal,
+    'export ' + name + '=' + literal,
+    'const ' + name + " = '" + literal + "';",
+    'const other = 1; ' + name + '=' + literal,
+  ];
+  const scan = new PrivacyScan(policy);
+  scan.text(lines.join('\n'), 'file', false, true);
+  expect(scan.report.findings.map((f) => f.category)).toEqual(lines.map(() => 'credential'));
+});
+
 it('separates credentials from environment references, identifiers, Git URLs and images', () => {
   const scan = new PrivacyScan({
     profile: 'personal',
